@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.14.3
+
+- **`redberry_webkit.mcp` removed**, with its tests and the `mcp` extra (`mcp`, `limits`). No project imports it any
+  more; projects pinned to `@v0.14.2` move to `@v0.14.3` with no code change. A project still installing
+  `redberry-webkit[app,mcp]` must drop `mcp` from the extras.
+
 ## v0.14.2
 
 - **`MetricsRecord.status` accepts `"timeout"`** (`MetricsStatus = Literal["ok", "error", "timeout"]`): a call that
