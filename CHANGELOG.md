@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.17.0
+
+(v0.15.0 and v0.16.0 are skipped: those tags were withdrawn, see v0.14.2.)
+
+- **One error shape for every project: `{"detail": "<message>"}`.** `create_app` registers three exception
+  handlers:
+  - `RequestValidationError` (body/query/path validated by FastAPI) → 422 `{"detail": "field: reason"}`, a single
+    string instead of FastAPI's list of error objects; malformed JSON → `"invalid JSON body"`.
+  - `RateLimitExceeded` → 429 `{"detail": "rate limit exceeded: 20 per 1 minute"}` (slowapi's default was
+    `{"error": ...}`).
+  - any unhandled exception → 500 `{"detail": "internal server error"}` (was plain text); the traceback is still
+    logged by the server.
+- **New `validation_detail(errors)`** in `bootstrap`: the `field: reason` string from `exc.errors()`, for projects
+  that validate a body by hand with `Model.model_validate(...)`.
+- Projects that registered their own handler for `RequestValidationError` (mid-service) drop it. Clients that read
+  `error` from a 429 now read `detail`.
+
 ## v0.14.3
 
 - **`redberry_webkit.mcp` removed**, with its tests and the `mcp` extra (`mcp`, `limits`). No project imports it any

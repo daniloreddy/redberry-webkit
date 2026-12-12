@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi import Depends, Request, Response
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from redberry_webkit.bootstrap import AppSpec, WebApp, create_app
 from redberry_webkit.web import ConfigField, FieldType, NavItem, icon
@@ -139,12 +140,54 @@ def test_example_endpoint_ok_and_rate_limited(client: TestClient, web: WebApp) -
     web.config.update_many({"RATE_LIMIT": "2/minute"})
     for _ in range(2):
         assert client.get("/api/v1/example").status_code == 200
-    assert client.get("/api/v1/example").status_code == 429
+    response = client.get("/api/v1/example")
+    assert response.status_code == 429
+    assert response.json() == {"detail": "rate limit exceeded: 2 per 1 minute"}
+
+
+class Item(BaseModel):
+    name: str
+    count: int
+
+
+def test_validation_error_is_a_detail_string(web: WebApp) -> None:
+    @web.app.post("/api/v1/items")
+    async def items(item: Item) -> dict[str, str]:
+        return {"name": item.name}
+
+    with TestClient(web.app) as c:
+        missing = c.post("/api/v1/items", json={"count": 1})
+        wrong_type = c.post("/api/v1/items", json={"name": "a", "count": "x"})
+        bad_json = c.post("/api/v1/items", content=b"{", headers={"Content-Type": "application/json"})
+    assert missing.status_code == 422
+    assert missing.json() == {"detail": "name: Field required"}
+    assert wrong_type.json()["detail"].startswith("count: ")
+    assert bad_json.status_code == 422
+    assert bad_json.json() == {"detail": "invalid JSON body"}
+
+
+def test_unhandled_error_is_a_json_500(web: WebApp) -> None:
+    @web.app.get("/api/v1/boom")
+    async def boom() -> None:
+        raise RuntimeError("secret internals")
+
+    with TestClient(web.app, raise_server_exceptions=False) as c:
+        response = c.get("/api/v1/boom")
+    assert response.status_code == 500
+    assert response.json() == {"detail": "internal server error"}
+
+
+def test_http_exception_keeps_fastapi_detail(client: TestClient) -> None:
+    response = client.get("/api/v1/missing")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}
 
 
 def test_bearer_token_enforced_when_configured(client: TestClient, web: WebApp) -> None:
     web.config.update_many({"API_TOKENS": "abc123"})
-    assert client.get("/api/v1/example").status_code == 401
+    unauthorized = client.get("/api/v1/example")
+    assert unauthorized.status_code == 401
+    assert unauthorized.json() == {"detail": "Invalid or missing API token"}
     assert client.get("/api/v1/example", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/v1/example", headers={"Authorization": "Bearer abc123"}).status_code == 200
 

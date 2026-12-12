@@ -28,10 +28,11 @@ from typing import Any
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request, Response, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from starlette.middleware.base import RequestResponseEndpoint
@@ -115,6 +116,43 @@ def _read_optional(static_dir: Path, *names: str) -> bytes | None:
     return None
 
 
+_REQUEST_PARTS = frozenset({"body", "query", "path", "header", "cookie"})
+
+
+def validation_detail(errors: Sequence[Any]) -> str:
+    """One `field: reason` string from the first pydantic/FastAPI validation error."""
+    if not errors:
+        return "invalid request"
+    err = errors[0]
+    if err.get("type") == "json_invalid":
+        return "invalid JSON body"
+    loc = [str(p) for p in err.get("loc", ())]
+    if loc and loc[0] in _REQUEST_PARTS:
+        loc = loc[1:]
+    field_name = ".".join(loc)
+    msg = str(err.get("msg", "invalid value")).removeprefix("Value error, ")
+    return f"{field_name}: {msg}" if field_name and err.get("type") != "value_error" else msg
+
+
+async def _validation_error_handler(request: Request, exc: Exception) -> Response:
+    errors = exc.errors() if isinstance(exc, RequestValidationError) else []
+    return JSONResponse({"detail": validation_detail(errors)}, status_code=422)
+
+
+async def _rate_limit_handler(request: Request, exc: Exception) -> Response:
+    detail = exc.detail if isinstance(exc, RateLimitExceeded) else ""
+    response = JSONResponse({"detail": f"rate limit exceeded: {detail}"}, status_code=status.HTTP_429_TOO_MANY_REQUESTS)
+    view_limit = getattr(request.state, "view_rate_limit", None)
+    if view_limit is not None:
+        response = request.app.state.limiter._inject_headers(response, view_limit)
+    return response
+
+
+async def _unhandled_error_handler(request: Request, exc: Exception) -> Response:
+    # Starlette re-raises the exception after this response is sent, so the server still logs the traceback.
+    return JSONResponse({"detail": "internal server error"}, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
 def _crash_on_task_error(task: asyncio.Task[None]) -> None:
     # A background loop (purge, config reload) must only ever end via .cancel() at shutdown. If it dies
     # from an unhandled exception, asyncio would just log "never retrieved" and keep the process alive
@@ -178,8 +216,10 @@ class WebApp:
             openapi_url="/openapi.json" if self.dev else None,
         )
         self.app.state.limiter = self.limiter
-        # slowapi lacks precise stubs for this handler signature, hence the ignore below.
-        self.app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
+        # Every error leaves as {"detail": "<message>"}: FastAPI's own shape, extended to 422, 429 and 500.
+        self.app.add_exception_handler(RequestValidationError, _validation_error_handler)
+        self.app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
+        self.app.add_exception_handler(Exception, _unhandled_error_handler)
         self.app.add_middleware(SlowAPIMiddleware)
         self.app.middleware("http")(self._auth_gate)
         # Registered last = outermost: also covers the gate's redirects and the static mounts.

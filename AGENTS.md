@@ -173,5 +173,11 @@ and passes *after* — see the style of the tests in `test_config.py` for
   Lifecycle hooks: `add_startup` (fail-fast init, before the background tasks), `add_background` (loops for the
   app's lifetime), `add_shutdown` (orderly close, reverse order, after the background tasks are cancelled, errors
   logged and skipped).
+  Error shape: every error leaves as `{"detail": "<message>"}` (FastAPI's own `HTTPException` shape). Webkit
+  registers the handlers that extend it to the cases FastAPI/slowapi render differently: `RequestValidationError`
+  → 422 with one `field: reason` string (`validation_detail`, also usable on a pydantic `ValidationError.errors()`),
+  `RateLimitExceeded` → 429, any unhandled exception → 500 `internal server error` (traceback only in the log).
+  Projects raise `HTTPException` and never register their own handlers for these (an OpenAI-compatible API such as
+  cli-agent-bridge, whose clients require `{"error": {...}}`, is the documented exception).
   Behaviour that tests patch lives on `WebApp` attributes (`login_max_concurrent`, `login_verify_timeout_s`,
   `auth`, `config`, `layout`), read at request time. Tests: `tests/test_bootstrap.py`.
