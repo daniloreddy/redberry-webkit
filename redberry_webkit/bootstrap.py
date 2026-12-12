@@ -119,15 +119,15 @@ def _read_optional(static_dir: Path, *names: str) -> bytes | None:
 _REQUEST_PARTS = frozenset({"body", "query", "path", "header", "cookie"})
 
 
-def validation_detail(errors: Sequence[Any]) -> str:
-    """One `field: reason` string from the first pydantic/FastAPI validation error."""
+def validation_detail(errors: Sequence[Any], *, strip_request_part: bool = True) -> str:
+    """One `field: reason` string from the first error; pass `strip_request_part=False` for `model_validate` errors."""
     if not errors:
         return "invalid request"
     err = errors[0]
     if err.get("type") == "json_invalid":
         return "invalid JSON body"
     loc = [str(p) for p in err.get("loc", ())]
-    if loc and loc[0] in _REQUEST_PARTS:
+    if strip_request_part and loc and loc[0] in _REQUEST_PARTS:
         loc = loc[1:]
     field_name = ".".join(loc)
     msg = str(err.get("msg", "invalid value")).removeprefix("Value error, ")

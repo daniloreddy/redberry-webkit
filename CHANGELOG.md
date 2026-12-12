@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.17.1
+
+- **Fix `validation_detail` for hand-validated bodies.** It drops a leading `body`/`query`/`path`/`header`/`cookie`
+  from the field path (FastAPI prefixes them), so a model field really named `body` lost its name
+  (`"Field required"` instead of `"body: Field required"`). New keyword `strip_request_part` (default `True`, the
+  422 handler is unchanged): callers of `Model.model_validate(...)` pass
+  `validation_detail(exc.errors(), strip_request_part=False)`.
+
 ## v0.17.0
 
 (v0.15.0 and v0.16.0 are skipped: those tags were withdrawn, see v0.14.2.)

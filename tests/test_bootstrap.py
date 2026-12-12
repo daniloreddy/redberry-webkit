@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from fastapi import Depends, Request, Response
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from redberry_webkit.bootstrap import AppSpec, WebApp, create_app
+from redberry_webkit.bootstrap import AppSpec, WebApp, create_app, validation_detail
 from redberry_webkit.web import ConfigField, FieldType, NavItem, icon
 
 
@@ -48,10 +49,10 @@ def web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> WebApp:
 
 
 @pytest.fixture
-def client(web: WebApp) -> TestClient:
+def client(web: WebApp) -> Iterator[TestClient]:
     # Context manager so the lifespan (metrics.init_db, background loops) runs.
     with TestClient(web.app) as c:
-        yield c  # type: ignore[misc]
+        yield c
 
 
 def _login(client: TestClient, web: WebApp) -> None:
@@ -166,6 +167,18 @@ def test_validation_error_is_a_detail_string(web: WebApp) -> None:
     assert bad_json.json() == {"detail": "invalid JSON body"}
 
 
+class _Mail(BaseModel):
+    body: str
+
+
+def test_validation_detail_keeps_field_named_like_request_part() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        _Mail.model_validate({})
+    errors = exc_info.value.errors()
+    assert validation_detail(errors, strip_request_part=False) == "body: Field required"
+    assert validation_detail([{**errors[0], "loc": ("body", "body")}]) == "body: Field required"
+
+
 def test_unhandled_error_is_a_json_500(web: WebApp) -> None:
     @web.app.get("/api/v1/boom")
     async def boom() -> None:
@@ -195,7 +208,7 @@ def test_bearer_token_enforced_when_configured(client: TestClient, web: WebApp) 
 def test_non_ascii_bearer_token_is_401_not_500(client: TestClient, web: WebApp) -> None:
     # Raw bytes bypass httpx's client-side ASCII check, like a real non-conforming client would.
     web.config.update_many({"API_TOKENS": "abc123"})
-    response = client.get("/api/v1/example", headers=[("Authorization", "Bearer café".encode())])
+    response = client.get("/api/v1/example", headers=[(b"Authorization", "Bearer café".encode())])
     assert response.status_code == 401
 
 
@@ -235,7 +248,12 @@ def test_login_semaphore_caps_concurrent_verify(client: TestClient, web: WebApp)
 def test_login_verify_timeout_returns_503(client: TestClient, web: WebApp) -> None:
     web.auth.set_password("test-password-123")
     web.login_verify_timeout_s = 0.05
-    web.auth.verify_password = lambda password: time.sleep(0.3) or True  # type: ignore[method-assign]
+
+    def slow_verify(password: str) -> bool:
+        time.sleep(0.3)
+        return True
+
+    web.auth.verify_password = slow_verify  # type: ignore[method-assign]
     assert client.post("/auth/login", data={"password": "test-password-123"}).status_code == 503
 
 

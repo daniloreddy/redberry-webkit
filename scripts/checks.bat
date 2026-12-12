@@ -19,7 +19,7 @@ ruff format --check .
 if errorlevel 1 exit /b 1
 
 echo === mypy ===
-mypy redberry_webkit
+mypy redberry_webkit tests
 if errorlevel 1 exit /b 1
 
 echo === pytest ===
