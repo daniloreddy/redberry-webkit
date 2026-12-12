@@ -76,6 +76,23 @@ class ConfigField:
             raise ValueError(f"ConfigField {self.key}: a TEXTAREA field cannot be a password")
 
 
+def api_tokens_field(scope: str) -> ConfigField:
+    """The standard `API_TOKENS` config-page field; `scope` names the protected routes (e.g. `/v1/*`)."""
+    return ConfigField(
+        "API_TOKENS",
+        "API token (Bearer, separati da virgola)",
+        help=f"Vuoto = API aperte senza autenticazione ({scope}). Genera un token con scripts/generate_token.",
+        password=True,
+    )
+
+
+def metrics_retention_field() -> ConfigField:
+    """The standard `METRICS_RETENTION_DAYS` config-page field (request history kept, purged hourly by webkit)."""
+    return ConfigField(
+        "METRICS_RETENTION_DAYS", "Retention metriche (giorni)", help="Minimo 1 giorno", type=FieldType.NUMBER
+    )
+
+
 ASSET_CACHE_CONTROL = "public, max-age=86400"
 """`Cache-Control` value for the favicon/logo responses (same as webkit-go/-j)."""
 

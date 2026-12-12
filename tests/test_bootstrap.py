@@ -11,8 +11,8 @@ from fastapi import Depends, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
 
-from redberry_webkit.bootstrap import AppSpec, WebApp, create_app, validation_detail
-from redberry_webkit.web import ConfigField, FieldType, NavItem, icon
+from redberry_webkit.bootstrap import AppSpec, WebApp, body_error_detail, create_app, validation_detail
+from redberry_webkit.web import ConfigField, FieldType, NavItem, icon, metrics_retention_field
 
 
 def _spec(root: Path, **kwargs: object) -> AppSpec:
@@ -27,6 +27,7 @@ def _spec(root: Path, **kwargs: object) -> AppSpec:
             ConfigField("REFRESH_INTERVAL", "Intervallo", type=FieldType.NUMBER),
             ConfigField("RATE_LIMIT", "Rate limit"),
             ConfigField("SMTP_TOKEN", "Token SMTP", password=True),
+            metrics_retention_field(),
         ],
         **kwargs,  # type: ignore[arg-type]
     )
@@ -179,6 +180,16 @@ def test_validation_detail_keeps_field_named_like_request_part() -> None:
     assert validation_detail([{**errors[0], "loc": ("body", "body")}]) == "body: Field required"
 
 
+def test_body_error_detail() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        _Mail.model_validate({})
+    assert body_error_detail(exc_info.value) == "body: Field required"
+    with pytest.raises(ValidationError) as json_info:
+        _Mail.model_validate_json("{nope")
+    assert body_error_detail(json_info.value) == "invalid JSON body"
+    assert body_error_detail(ValueError("Expecting value")) == "invalid JSON body"
+
+
 def test_unhandled_error_is_a_json_500(web: WebApp) -> None:
     @web.app.get("/api/v1/boom")
     async def boom() -> None:
@@ -218,6 +229,15 @@ def test_blank_api_tokens_fail_closed(client: TestClient, web: WebApp) -> None:
     web.config._env_path.write_text("API_TOKENS= , \n", encoding="utf-8")
     web.config.reload_if_stale()
     assert client.get("/api/v1/example").status_code == 401
+
+
+def test_open_api_banner_only_while_api_tokens_unset(web: WebApp) -> None:
+    banner = str(web.open_api_banner("/v1/<x>"))
+    assert 'class="wk-banner warn"' in banner
+    assert "<code>/v1/&lt;x&gt;</code>" in banner
+    assert 'href="/ui/config"' in banner
+    web.config.update_many({"API_TOKENS": "abc123"})
+    assert str(web.open_api_banner("/v1/*")) == ""
 
 
 def test_login_semaphore_caps_concurrent_verify(client: TestClient, web: WebApp) -> None:
@@ -306,6 +326,11 @@ def test_config_page_rejects_invalid_values(client: TestClient, web: WebApp) -> 
     assert "Rate limit non valido" in bad_rate.text
     assert bad_interval.status_code == 400
     assert "minimo 1s" in bad_interval.text
+    bad_retention = client.post(
+        "/ui/config", data={"REFRESH_INTERVAL": "5", "RATE_LIMIT": "5/minute", "METRICS_RETENTION_DAYS": "0"}
+    )
+    assert bad_retention.status_code == 400
+    assert "minimo 1 giorno" in bad_retention.text
 
 
 def test_project_validate_config_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

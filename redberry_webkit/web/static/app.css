@@ -100,6 +100,13 @@ html.wk-has-live-status .refresh-lbl { display: none; }
 .wk-status.ok   { background: rgba(46,125,50,.15); color: var(--positive); }
 .wk-status.err  { background: rgba(211,47,47,.15); color: var(--negative); cursor: help; }
 .wk-status.warn { background: rgba(245,124,0,.15); color: var(--warning); }
+
+/* Page banners outside .wk-form: .warn for WebApp.open_api_banner, .ok/.err for action results. */
+.wk-banner { padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; font-weight: 600; }
+.wk-banner.warn { background: rgba(245,124,0,.15); color: var(--warning); }
+.wk-banner.ok   { background: rgba(46,125,50,.15); color: var(--positive); }
+.wk-banner.err  { background: rgba(211,47,47,.15); color: var(--negative); }
+.wk-banner.info { background: rgba(2,136,209,.15); color: var(--info); }
 .wk-status-pop {
   position: fixed; z-index: 50; max-width: min(90vw, 520px);
   background: var(--surface); color: var(--text);

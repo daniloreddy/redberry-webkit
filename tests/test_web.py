@@ -10,6 +10,7 @@ from redberry_webkit.web import (
     FieldType,
     NavItem,
     WebLayout,
+    api_tokens_field,
     detect_image_content_type,
     icon,
     login_error_message,
@@ -17,6 +18,13 @@ from redberry_webkit.web import (
     parse_config_form,
     status_badge,
 )
+
+
+def test_api_tokens_field_is_a_password_naming_the_scope() -> None:
+    field = api_tokens_field("/scrape*")
+    assert field.key == "API_TOKENS"
+    assert field.password
+    assert "(/scrape*)" in field.help
 
 
 def _layout() -> WebLayout:

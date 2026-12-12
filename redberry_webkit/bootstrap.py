@@ -32,6 +32,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
+from markupsafe import Markup
+from pydantic import ValidationError
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -134,6 +136,13 @@ def validation_detail(errors: Sequence[Any], *, strip_request_part: bool = True)
     field_name = ".".join(loc)
     msg = str(err.get("msg", "invalid value")).removeprefix("Value error, ")
     return f"{field_name}: {msg}" if field_name and err.get("type") != "value_error" else msg
+
+
+def body_error_detail(exc: Exception) -> str:
+    """Error message for a hand-parsed JSON body: the first validation error, else `invalid JSON body`."""
+    if isinstance(exc, ValidationError):
+        return validation_detail(exc.errors(), strip_request_part=False)
+    return "invalid JSON body"
 
 
 async def _validation_error_handler(request: Request, exc: Exception) -> Response:
@@ -266,6 +275,15 @@ class WebApp:
                 )
         return credentials.credentials if credentials else None
 
+    def open_api_banner(self, scope: str) -> Markup:
+        """Dashboard warning shown while API_TOKENS is unset (API open); empty once a token is configured."""
+        if self.config.get("API_TOKENS", "").strip():
+            return Markup("")
+        return Markup(
+            '<div class="wk-banner warn"><code>API_TOKENS</code> non configurato: API aperte senza autenticazione '
+            '(<code>{}</code>). Imposta almeno un token in <a href="/ui/config">Impostazioni</a>.</div>'
+        ).format(scope)
+
     # --- lifecycle ------------------------------------------------------------------------------
 
     def add_background(self, factory: Callable[[], Coroutine[Any, Any, None]]) -> None:
@@ -393,6 +411,8 @@ class WebApp:
         if "REFRESH_INTERVAL" in updates and int(updates["REFRESH_INTERVAL"]) < 1:
             # An HTML min= attribute only constrains normal UI use, not a crafted POST.
             return "Intervallo auto-refresh non valido (minimo 1s)"
+        if "METRICS_RETENTION_DAYS" in updates and int(updates["METRICS_RETENTION_DAYS"]) < 1:
+            return "Retention metriche non valida (minimo 1 giorno)"
         if "RATE_LIMIT" in updates and not _RATE_LIMIT_RE.match(updates["RATE_LIMIT"]):
             return "Rate limit non valido (formato atteso: 20/minute)"
         if self.spec.validate_config is not None:

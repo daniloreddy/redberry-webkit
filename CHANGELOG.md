@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.19.0
+
+- **Shared open-API warning.** `WebApp.open_api_banner(scope)` returns the dashboard banner shown while
+  `API_TOKENS` is unset (API open without authentication), empty once a token is configured; styled by the new
+  shared `.wk-banner.warn` class. `api_tokens_field(scope)` (in `redberry_webkit.web`) is the standard `API_TOKENS`
+  field for the config page. `scope` names the protected routes (e.g. `/v1/*`). Every project with
+  `web.verify_api_token` routes uses both and drops its own banner markup and `.banner` CSS.
+- **Shared page banners.** `.wk-banner` with `.ok`/`.err`/`.warn`/`.info` styles any message outside `.wk-form`
+  (action results, errors). Projects drop their own banner classes (`.banner`, `.pf-banner`, `.rb-banner`).
+- **Standard `METRICS_RETENTION_DAYS` field.** `metrics_retention_field()` (in `redberry_webkit.web`) is the
+  config-page field for the skeleton key; the config page rejects values below 1. Projects drop their own
+  `METRICS_RETENTION_DAYS` default (already a skeleton default) and their own minimum check.
+- **`body_error_detail(exc)`** (in `redberry_webkit.bootstrap`): the error message for a hand-parsed JSON body
+  (`json.loads` + `model_validate`, or `model_validate_json`): the first validation error, else `invalid JSON body`.
+  Replaces the per-project `"invalid request body"`/`"invalid JSON body"` fallbacks.
+
 ## v0.18.0
 
 - **Metrics retention runs in webkit.** The `create_app` lifespan purges `metrics.db` at startup and then every
