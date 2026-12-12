@@ -1,5 +1,5 @@
 <div class="wk-form">
-  {% if banner %}<p class="banner {{ 'ok' if banner_ok else 'err' }}">{{ banner }}</p>{% endif %}
+  {% if banner %}<p class="wk-banner {{ 'ok' if banner_ok else 'err' }}">{{ banner }}</p>{% endif %}
   <form method="post" action="/ui/config">
     {% for f in fields %}
     <label>

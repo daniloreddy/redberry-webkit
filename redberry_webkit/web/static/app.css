@@ -100,6 +100,13 @@ html.wk-has-live-status .refresh-lbl { display: none; }
 .wk-status.ok   { background: rgba(46,125,50,.15); color: var(--positive); }
 .wk-status.err  { background: rgba(211,47,47,.15); color: var(--negative); cursor: help; }
 .wk-status.warn { background: rgba(245,124,0,.15); color: var(--warning); }
+
+/* Page banners outside .wk-form: .warn for WebApp.open_api_banner, .ok/.err for action results. */
+.wk-banner { padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; font-weight: 600; }
+.wk-banner.warn { background: rgba(245,124,0,.15); color: var(--warning); }
+.wk-banner.ok   { background: rgba(46,125,50,.15); color: var(--positive); }
+.wk-banner.err  { background: rgba(211,47,47,.15); color: var(--negative); }
+.wk-banner.info { background: rgba(2,136,209,.15); color: var(--info); }
 .wk-status-pop {
   position: fixed; z-index: 50; max-width: min(90vw, 520px);
   background: var(--surface); color: var(--text);
@@ -115,7 +122,7 @@ html.wk-has-live-status .refresh-lbl { display: none; }
 .wk-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 
 /* Shared forms — the /login and /ui/config fragments (.wk-form wrapper,
-   plain <form>/<label>/<input>/<button>, .banner ok|err). */
+   plain <form>/<label>/<input>/<button>; messages use .wk-banner). */
 .wk-form { color: var(--text); }
 .wk-form h1 { margin: 0 0 16px; font-size: 18px; font-weight: 700; }
 .wk-form form {
@@ -139,9 +146,6 @@ html.wk-has-live-status .refresh-lbl { display: none; }
   border: none; border-radius: 6px; background: var(--primary); color: #fff; cursor: pointer;
 }
 .wk-form button:hover { filter: brightness(1.08); }
-.wk-form .banner { padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }
-.wk-form .banner.ok  { background: rgba(46,125,50,.15); color: var(--positive); }
-.wk-form .banner.err { background: rgba(211,47,47,.15); color: var(--negative); }
 
 .container > .wk-form { max-width: 640px; }
 .container > .wk-form form { padding: 24px; }
