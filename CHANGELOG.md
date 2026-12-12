@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.14.2
+
+- **`MetricsRecord.status` accepts `"timeout"`** (`MetricsStatus = Literal["ok", "error", "timeout"]`): a call that
+  hit its deadline is recorded apart from a plain error. Projects that already wrote `"timeout"` with
+  `# type: ignore[arg-type]` can drop the ignore. `get_stats()` gains `timeout_requests` (`error_requests` still
+  counts only `"error"`). The status badge shows `timeout` as `warn` (unchanged fallback of `status_class`).
+- v0.15.0 and v0.16.0 (MCP tool annotations, shared MCP tool plumbing, `call_record`, automatic retention purge)
+  were withdrawn: their tags are deleted and their commits are no longer on `main`. Projects pinned to `@v0.15.0`
+  move to `@v0.14.2` with no code change.
+
 ## v0.14.1
 
 - **`app.css`: content links use `var(--primary)`** (`a { color: var(--primary); }`): with no rule the browser

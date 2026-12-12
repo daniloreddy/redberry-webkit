@@ -63,12 +63,14 @@ async def test_get_stats_counts_and_averages(tmp_path: Path) -> None:
     await store.record(MetricsRecord(timestamp=now, status="ok", duration_s=2.0))
     await store.record(MetricsRecord(timestamp=now, status="ok", duration_s=4.0))
     await store.record(MetricsRecord(timestamp=now, status="error", duration_s=1.0, error_message="x"))
+    await store.record(MetricsRecord(timestamp=now, status="timeout", duration_s=5.0, error_message="deadline"))
 
     stats = await store.get_stats()
-    assert stats["total_requests"] == 3
+    assert stats["total_requests"] == 4
     assert stats["ok_requests"] == 2
     assert stats["error_requests"] == 1
-    assert stats["avg_duration_s"] == (2.0 + 4.0 + 1.0) / 3
+    assert stats["timeout_requests"] == 1
+    assert stats["avg_duration_s"] == (2.0 + 4.0 + 1.0 + 5.0) / 4
 
 
 async def test_get_stats_excludes_records_outside_window(tmp_path: Path) -> None:
@@ -85,7 +87,13 @@ async def test_get_stats_empty_db_returns_zeros(tmp_path: Path) -> None:
     store = MetricsStore(db_path=tmp_path / "metrics.db")
     await store.init_db()
     stats = await store.get_stats()
-    assert stats == {"total_requests": 0, "ok_requests": 0, "error_requests": 0, "avg_duration_s": 0.0}
+    assert stats == {
+        "total_requests": 0,
+        "ok_requests": 0,
+        "error_requests": 0,
+        "timeout_requests": 0,
+        "avg_duration_s": 0.0,
+    }
 
 
 async def test_get_history_redacts_sensitive_fields_when_requested(tmp_path: Path) -> None:

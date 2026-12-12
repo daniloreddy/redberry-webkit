@@ -24,10 +24,15 @@ CREATE TABLE IF NOT EXISTS requests (
 """
 
 
+MetricsStatus = Literal["ok", "error", "timeout"]
+
+
 @dataclass
 class MetricsRecord:
+    """One request row; `timeout` = the call hit its deadline (counted apart from `error`)."""
+
     timestamp: float
-    status: Literal["ok", "error"]
+    status: MetricsStatus
     duration_s: float
     error_message: str | None = None
     extra: dict[str, Any] | None = None
@@ -76,17 +81,19 @@ class MetricsStore:
                 "SELECT COUNT(*), "
                 "SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END), "
                 "SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN status = 'timeout' THEN 1 ELSE 0 END), "
                 "AVG(duration_s) "
                 "FROM requests WHERE timestamp >= ?",
                 (since,),
             ) as cursor,
         ):
             row = await cursor.fetchone()
-        total, ok, errors, avg_duration = row if row else (0, 0, 0, None)
+        total, ok, errors, timeouts, avg_duration = row if row else (0, 0, 0, 0, None)
         return {
             "total_requests": total or 0,
             "ok_requests": ok or 0,
             "error_requests": errors or 0,
+            "timeout_requests": timeouts or 0,
             "avg_duration_s": avg_duration or 0.0,
         }
 
