@@ -476,6 +476,42 @@ def test_config_page_saves_textarea_with_lf(client: TestClient, web: WebApp, tmp
     assert web.config.get("WELCOME") == "Ciao\n{{name}}"
 
 
+def test_metrics_purge_runs_at_startup_with_configured_retention(web: WebApp, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    async def fake_purge(days: int = 30) -> None:
+        calls.append(days)
+
+    monkeypatch.setattr(web.metrics, "purge_old", fake_purge)
+    web.config._cache["METRICS_RETENTION_DAYS"] = "7"
+    with TestClient(web.app) as c:
+        assert c.get("/health").status_code == 200
+    assert calls == [7]
+
+
+async def test_metrics_purge_survives_errors_and_clamps_retention(
+    web: WebApp, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import asyncio
+
+    calls: list[int] = []
+
+    async def fake_purge(days: int = 30) -> None:
+        calls.append(days)
+        if len(calls) == 1:
+            raise OSError("database is locked")
+        if len(calls) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(web.metrics, "purge_old", fake_purge)
+    web.config._cache["METRICS_RETENTION_DAYS"] = "0"
+    with caplog.at_level("WARNING", logger="redberry_webkit.bootstrap"), pytest.raises(asyncio.CancelledError):
+        await web._metrics_purge_loop(0)
+
+    assert calls == [1, 1]
+    assert any("metrics purge failed" in r.getMessage() for r in caplog.records)
+
+
 def test_add_background_runs_for_the_app_lifetime(web: WebApp) -> None:
     import asyncio
 

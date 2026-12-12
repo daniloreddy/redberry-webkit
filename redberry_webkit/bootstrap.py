@@ -5,9 +5,9 @@ Requires the optional extra: ``pip install "redberry-webkit[app]"``.
 A project describes itself with an `AppSpec` and calls `create_app`; it gets back a `WebApp` holding the
 FastAPI app plus the shared objects (config, auth, metrics, layout, limiter). What `create_app` wires:
 .env loading, logging with credential redaction, runtime config (hot reload), dashboard auth (login/logout
-routes, `/ui/*` gate), `/health`, `/` redirect, the `/ui/config` page, branding assets, the shared static
-assets, rate limiting, security headers (nosniff, X-Frame-Options DENY) and the bearer-token dependency for
-API routes. `run` is the matching CLI entry point.
+routes, `/ui/*` gate), hourly metrics retention purge (`METRICS_RETENTION_DAYS`), `/health`, `/` redirect,
+the `/ui/config` page, branding assets, the shared static assets, rate limiting, security headers (nosniff,
+X-Frame-Options DENY) and the bearer-token dependency for API routes. `run` is the matching CLI entry point.
 """
 
 from __future__ import annotations
@@ -65,6 +65,7 @@ SKELETON_DEFAULTS: dict[str, str] = {
     "REFRESH_INTERVAL": "5",
     "RATE_LIMIT": "20/minute",
     "API_TOKENS": "",
+    "METRICS_RETENTION_DAYS": "30",
 }
 SKELETON_SECRET_KEYS: frozenset[str] = frozenset({"API_TOKENS"})
 
@@ -72,6 +73,7 @@ LOGIN_MAX_CONCURRENT = 4
 LOGIN_VERIFY_TIMEOUT_S = 10
 CONFIG_RELOAD_INTERVAL_S = 5
 CONFIG_RELOAD_ERROR_AFTER = 5
+METRICS_PURGE_INTERVAL_S = 3600
 TOKEN_TTL_S = 7 * 24 * 3600
 
 _BEARER = HTTPBearer(auto_error=False)
@@ -314,6 +316,17 @@ class WebApp:
                 logger.info("config reload recovered after %d failures", failures)
             failures = 0
 
+    async def _metrics_purge_loop(self, interval_s: float) -> None:
+        # Purge first, then sleep: an app restarted more often than interval_s still bounds its metrics.db.
+        while True:
+            days = max(1, self.config.get_int("METRICS_RETENTION_DAYS", 30))
+            try:
+                await self.metrics.purge_old(days)
+            except Exception:
+                # A locked/busy metrics.db must not end this loop (_crash_on_task_error would exit the server).
+                logger.warning("metrics purge failed, retrying next cycle", exc_info=True)
+            await asyncio.sleep(interval_s)
+
     @asynccontextmanager
     async def _lifespan(self, app: FastAPI) -> AsyncIterator[None]:
         await self.metrics.init_db()
@@ -325,13 +338,15 @@ class WebApp:
         purge_task.add_done_callback(_crash_on_task_error)
         config_task = asyncio.create_task(self._config_reload_loop(CONFIG_RELOAD_INTERVAL_S))
         config_task.add_done_callback(_crash_on_task_error)
+        metrics_task = asyncio.create_task(self._metrics_purge_loop(METRICS_PURGE_INTERVAL_S))
+        metrics_task.add_done_callback(_crash_on_task_error)
         extra = [asyncio.create_task(factory()) for factory in self._background]
         for task in extra:
             task.add_done_callback(_crash_on_task_error)
         try:
             yield
         finally:
-            for task in (purge_task, config_task, *extra):
+            for task in (purge_task, config_task, metrics_task, *extra):
                 task.cancel()
             for hook in reversed(self._shutdown):
                 try:

@@ -173,6 +173,9 @@ and passes *after* — see the style of the tests in `test_config.py` for
   Lifecycle hooks: `add_startup` (fail-fast init, before the background tasks), `add_background` (loops for the
   app's lifetime), `add_shutdown` (orderly close, reverse order, after the background tasks are cancelled, errors
   logged and skipped).
+  Metrics retention: the lifespan purges `metrics.db` at startup and every hour (`METRICS_PURGE_INTERVAL_S`),
+  keeping `METRICS_RETENTION_DAYS` days (config, default 30, minimum 1); a failed purge is logged and retried.
+  Projects never call `purge_old` themselves.
   Error shape: every error leaves as `{"detail": "<message>"}` (FastAPI's own `HTTPException` shape). Webkit
   registers the handlers that extend it to the cases FastAPI/slowapi render differently: `RequestValidationError`
   → 422 with one `field: reason` string (`validation_detail`; on a hand-validated pydantic `ValidationError.errors()` pass `strip_request_part=False`),

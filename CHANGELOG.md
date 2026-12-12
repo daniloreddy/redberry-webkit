@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.18.0
+
+- **Metrics retention runs in webkit.** The `create_app` lifespan purges `metrics.db` at startup and then every
+  hour, keeping `METRICS_RETENTION_DAYS` days (new skeleton config default `30`, minimum 1, hot-reloaded). A failed
+  purge (e.g. a locked database) is logged as a warning and retried on the next cycle, it never stops the app.
+  Projects drop their own purge code (background loop or throttled `purge_old` in the record helper); keeping it
+  for a while is harmless, it only purges twice.
+
 ## v0.17.1
 
 - **Fix `validation_detail` for hand-validated bodies.** It drops a leading `body`/`query`/`path`/`header`/`cookie`
