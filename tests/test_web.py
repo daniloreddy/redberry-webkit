@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 from markupsafe import Markup
 
@@ -39,6 +41,13 @@ def _layout() -> WebLayout:
 
 def test_static_dir_ships_app_css() -> None:
     assert (STATIC_DIR / "app.css").is_file()
+
+
+def test_vendored_assets_match_their_declared_hash() -> None:
+    text = (STATIC_DIR / "THIRD-PARTY.md").read_text(encoding="utf-8")
+    for name in ("htmx.min.js", "echarts.min.js"):
+        digest = hashlib.sha256((STATIC_DIR / name).read_bytes()).hexdigest()
+        assert digest in text
 
 
 def test_render_page_marks_current_nav_and_uses_post_logout() -> None:
@@ -234,6 +243,15 @@ def test_logo_only_in_topbar_not_on_login_page() -> None:
 
     assert 'class="app-logo"' in layout.render_page("T", "", Markup(""))
     assert "app-logo" not in layout.render_login()
+
+
+def test_htmx_loaded_by_pages_not_by_login() -> None:
+    html = _layout().render_page("T", "", "x")
+
+    assert "/ui/_assets/htmx.min.js" in html
+    assert "/ui/_assets/htmx.min.js" not in _layout().render_login()
+    assert "echarts" not in html
+    assert "echarts" not in _layout().render_login()
 
 
 def test_detect_image_content_type_shared_format_set() -> None:

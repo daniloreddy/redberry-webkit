@@ -166,6 +166,8 @@ def test_login_page_and_assets_render_without_auth(client: TestClient) -> None:
     assert 'action="/auth/login"' in page.text
     assert client.get("/ui/_assets/app.css").status_code == 200
     assert client.get("/ui/_assets/app.js").status_code == 200
+    assert client.get("/ui/_assets/htmx.min.js").status_code == 200
+    assert client.get("/ui/_assets/echarts.min.js").status_code == 200
 
 
 def test_example_endpoint_ok_and_rate_limited(client: TestClient, web: WebApp) -> None:
