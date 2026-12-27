@@ -27,6 +27,11 @@ app = [
     "python-multipart>=0.0.9",
     "slowapi>=0.1.9",
 ]
+# redberry_webkit.mcp (in-process MCP server at /mcp): also needs the `app` extra.
+mcp = [
+    "mcp>=2.3.0",
+    "limits>=3.0",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["redberry_webkit"]
