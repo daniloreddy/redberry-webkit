@@ -25,6 +25,7 @@ def test_api_tokens_field_is_a_password_naming_the_scope() -> None:
     assert field.key == "API_TOKENS"
     assert field.password
     assert "(/scrape*)" in field.help
+    assert "API chiuse" in field.help
 
 
 def _layout() -> WebLayout:

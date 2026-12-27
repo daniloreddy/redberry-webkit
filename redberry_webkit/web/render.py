@@ -81,7 +81,7 @@ def api_tokens_field(scope: str) -> ConfigField:
     return ConfigField(
         "API_TOKENS",
         "API token (Bearer, separati da virgola)",
-        help=f"Vuoto = API aperte senza autenticazione ({scope}). Genera un token con scripts/generate_token.",
+        help=f"Vuoto = API chiuse, ogni richiesta riceve 503 ({scope}). Genera un token con scripts/generate_token.",
         password=True,
     )
 

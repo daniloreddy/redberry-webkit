@@ -139,12 +139,21 @@ def test_login_page_and_assets_render_without_auth(client: TestClient) -> None:
 
 
 def test_example_endpoint_ok_and_rate_limited(client: TestClient, web: WebApp) -> None:
-    web.config.update_many({"RATE_LIMIT": "2/minute"})
+    web.config.update_many({"RATE_LIMIT": "2/minute", "API_TOKENS": "abc123"})
+    headers = {"Authorization": "Bearer abc123"}
     for _ in range(2):
-        assert client.get("/api/v1/example").status_code == 200
-    response = client.get("/api/v1/example")
+        assert client.get("/api/v1/example", headers=headers).status_code == 200
+    response = client.get("/api/v1/example", headers=headers)
     assert response.status_code == 429
     assert response.json() == {"detail": "rate limit exceeded: 2 per 1 minute"}
+
+
+def test_api_closed_while_api_tokens_unset(client: TestClient, web: WebApp) -> None:
+    detail = {"detail": "API disabled: API_TOKENS not configured"}
+    for headers in ({}, {"Authorization": "Bearer abc123"}):
+        response = client.get("/api/v1/example", headers=headers)
+        assert response.status_code == 503
+        assert response.json() == detail
 
 
 class Item(BaseModel):
@@ -228,13 +237,14 @@ def test_blank_api_tokens_fail_closed(client: TestClient, web: WebApp) -> None:
     # update_many skips blank values, so write the raw env and reload.
     web.config._env_path.write_text("API_TOKENS= , \n", encoding="utf-8")
     web.config.reload_if_stale()
-    assert client.get("/api/v1/example").status_code == 401
+    assert client.get("/api/v1/example").status_code == 503
 
 
-def test_open_api_banner_only_while_api_tokens_unset(web: WebApp) -> None:
+def test_closed_api_banner_only_while_api_tokens_unset(web: WebApp) -> None:
     banner = str(web.open_api_banner("/v1/<x>"))
     assert 'class="wk-banner warn"' in banner
     assert "<code>/v1/&lt;x&gt;</code>" in banner
+    assert "API chiuse" in banner
     assert 'href="/ui/config"' in banner
     web.config.update_many({"API_TOKENS": "abc123"})
     assert str(web.open_api_banner("/v1/*")) == ""

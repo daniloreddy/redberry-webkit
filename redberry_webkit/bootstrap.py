@@ -250,38 +250,39 @@ class WebApp:
     def _rate_limit_key(self, request: Request) -> str:
         return self._client_ip(request)
 
+    def _api_tokens(self) -> set[str]:
+        """The configured API tokens (comma-split, stripped); empty when API_TOKENS holds no valid token."""
+        raw = self.config.get("API_TOKENS", "")
+        return {t.strip() for t in raw.split(",") if t.strip()}
+
     async def verify_api_token(
         self,
         credentials: HTTPAuthorizationCredentials | None = Depends(_BEARER),  # noqa: B008 - FastAPI dependency marker
     ) -> str | None:
-        """Depends() for routes outside /ui that need a bearer token; a no-op while API_TOKENS is unset."""
-        raw = self.config.get("API_TOKENS", "")
-        tokens = {t.strip() for t in raw.split(",") if t.strip()}
-        if raw.strip() and not tokens:
-            # Set but blank after cleanup (e.g. " , "): fail closed instead of treating auth as unconfigured.
-            logger.error("API_TOKENS is set but contains no valid tokens; denying all API requests")
+        """Depends() for routes outside /ui that need a bearer token; 503 while API_TOKENS has no valid token."""
+        tokens = self._api_tokens()
+        if not tokens:
+            logger.error("API_TOKENS has no valid token; refusing API request")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="API disabled: API_TOKENS not configured",
+            )
+        header = f"Bearer {credentials.credentials}" if credentials else ""
+        if not verify_bearer_token(header, tokens):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="API authentication misconfigured",
+                detail="Invalid or missing API token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        if tokens:
-            header = f"Bearer {credentials.credentials}" if credentials else ""
-            if not verify_bearer_token(header, tokens):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid or missing API token",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
         return credentials.credentials if credentials else None
 
     def open_api_banner(self, scope: str) -> Markup:
-        """Dashboard warning shown while API_TOKENS is unset (API open); empty once a token is configured."""
-        if self.config.get("API_TOKENS", "").strip():
+        """Warning shown while the API is closed because no token is configured."""
+        if self._api_tokens():
             return Markup("")
         return Markup(
-            '<div class="wk-banner warn"><code>API_TOKENS</code> non configurato: API aperte senza autenticazione '
-            '(<code>{}</code>). Imposta almeno un token in <a href="/ui/config">Impostazioni</a>.</div>'
+            '<div class="wk-banner warn"><code>API_TOKENS</code> non configurato: API chiuse, ogni richiesta '
+            'riceve 503 (<code>{}</code>). Imposta almeno un token in <a href="/ui/config">Impostazioni</a>.</div>'
         ).format(scope)
 
     # --- lifecycle ------------------------------------------------------------------------------
