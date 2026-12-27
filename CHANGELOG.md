@@ -1,5 +1,46 @@
 # Changelog
 
+## v0.20.0
+
+- **APIs closed without tokens.** While `API_TOKENS` holds no valid token, every route protected by
+  `verify_api_token` answers 503 (`API disabled: API_TOKENS not configured`) instead of being open without
+  authentication; there is no option to reopen it. The `open_api_banner`/`api_tokens_field` texts changed to
+  match ("API chiuse, ogni richiesta riceve 503"). Same public names, only behaviour and texts change.
+- **`.env` lookup order: `--env-file` > `ENV_FILE` > `./.env`.** `resolve_env_path()` reads the `--env-file` CLI
+  flag first, then the `ENV_FILE` env var, then the `.env` in the current directory; parent directories are never
+  searched (`find_dotenv` is gone). An app started from a subfolder no longer finds a parent's `.env`.
+- **`REFRESH_INTERVAL` minimum 2 seconds.** The config page refuses values below the new `REFRESH_INTERVAL_MIN_S`
+  (2) instead of 1; the rejection message follows the constant.
+- **Same-origin check on `/ui` and `/auth/` writes.** New framework-free `origin_check.is_same_origin()` (same
+  logic as the Java webkit): a state-changing request with neither `Sec-Fetch-Site: same-origin` nor a matching
+  `Origin` is refused with 403 (`Richiesta rifiutata: origine non valida`). `create_app` wires it for `/ui` and
+  `/auth/` paths; `X-Forwarded-Host` is honoured only from an IP in `trusted_proxies`.
+- **HTMX and ECharts served by webkit.** `web/static/` vendors `htmx.min.js` (2.0.4, 0BSD) and `echarts.min.js`
+  (5.6.0, Apache-2.0) — see `web/static/THIRD-PARTY.md`, copied byte for byte, never edited — served by the host
+  at `/ui/_assets` like the other static files. The shared layout loads HTMX itself
+  (`/ui/_assets/htmx.min.js`); ECharts is only served: a project that charts adds its own `<script>` tag pointing
+  at `/ui/_assets/echarts.min.js`. `*.min.js` is marked `-text` in `.gitattributes`.
+- **`redberry_webkit.mcp` restored** (extras `[app,mcp]`: mcp >= 2, limits), after its removal in v0.14.3. The
+  project builds its own `MCPServer` and calls `mount_mcp(web, build_server)`: stateless-JSON streamable HTTP at
+  `/mcp` behind `McpGuard` — global rate limit (`MCP_RATE_LIMIT`, an unparseable value falls back to the default
+  with one warning), global concurrency cap (`MCP_MAX_CONCURRENT`, over-cap requests wait up to 2 s then 503
+  `server busy`), then a fail-closed Bearer check on **`MCP_AUTH_TOKENS`** (its own key, never `API_TOKENS`;
+  unset = 503). `MCP_CONFIG_DEFAULTS`/`MCP_CONFIG_FIELDS` plug the guard settings into `AppSpec`;
+  `current_client()` and `validation_message()` are tool helpers.
+
+### Upgrading to 0.20.0
+
+- Set `API_TOKENS` before upgrading, or every API answers 503; tests calling an API need a token; texts of the
+  banner changed.
+- `--env-file` now beats `ENV_FILE`; an app started from a subfolder no longer finds the `.env` of a parent folder.
+- `REFRESH_INTERVAL=1` is refused by the config page.
+- Tests that POST to `/ui` or `/auth/` need `TestClient(app, headers={"Sec-Fetch-Site": "same-origin"})`; scripts
+  must send `Sec-Fetch-Site` or `Origin`; a reverse proxy that changes `Host` must send `X-Forwarded-Host` and be
+  in `TRUSTED_PROXIES`.
+- Delete `static/htmx.min.js` and its `<script>` in `EXTRA_HEAD` (otherwise HTMX loads twice); delete
+  `static/echarts.min.js` and point its tag to `/ui/_assets/echarts.min.js`.
+- MCP: extras `[app,mcp]`, tokens in `MCP_AUTH_TOKENS`.
+
 ## v0.19.0
 
 - **Shared open-API warning.** `WebApp.open_api_banner(scope)` returns the dashboard banner shown while

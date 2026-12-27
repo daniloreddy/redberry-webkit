@@ -1,19 +1,21 @@
 # redberry-webkit
 
-Shared, project-agnostic modules for FastAPI + NiceGUI applications: same
+Shared, project-agnostic modules for FastAPI applications: same
 code, same behavior, imported once instead of rewritten project by project.
 
 ## Modules
 
 | Module | What it does |
 |---|---|
-| `env_resolver` | `resolve_env_path()` — precedence `ENV_FILE` (Docker) > `--env-file` (CLI) > nearest `.env` |
+| `env_resolver` | `resolve_env_path()` — precedence `--env-file` (CLI) > `ENV_FILE` > `./.env`; parent directories never searched |
 | `auth` | `AuthManager` (JWT cookie session, scrypt password hashing, per-IP/global rate limiting) + `verify_api_token`, `is_secure_context`, `client_ip` |
 | `config` | `ConfigManager` — `.env`-backed, hot-reload via mtime polling, writable from a UI (`update_many`) |
 | `logging_utils` | `redact()` + `CredentialFilter` — scrubs passwords/tokens/secrets from logs |
 | `timezone_utils` | `resolve_timezone(tz_name)` — safe `ZoneInfo`, falls back to UTC with a warning |
 | `credentials` | `watch_loop()` / `CredentialsStatus` — generic expiry monitor for an external CLI's OAuth credentials JSON |
 | `metrics` | `MetricsStore` — async request history on SQLite (record/get_stats/get_history/purge_old; `create_app` runs the purge hourly), free-form `extra` field for project-specific data |
+| `origin_check` | `is_same_origin()` — framework-free same-origin check for state-changing requests (`Sec-Fetch-Site`/`Origin` vs `Host`, trusted-proxy aware) |
+| `mcp` | in-process MCP server at `/mcp`: `mount_mcp(web, build_server)` + `McpGuard` (rate limit, concurrency cap, Bearer on `MCP_AUTH_TOKENS`), extras `[app,mcp]` |
 
 Every module takes project-specific values (paths, cookie names, TTLs, JSON
 fields) as parameters — the package provides the mechanism, never the
@@ -24,7 +26,7 @@ values.
 `requirements.txt`:
 
 ```
-redberry-webkit @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.2.4
+redberry-webkit @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.20.0
 ```
 
 ```bash

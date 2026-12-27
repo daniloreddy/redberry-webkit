@@ -161,7 +161,11 @@ and passes *after* — see the style of the tests in `test_config.py` for
   Logout is POST. Replaces `ui.py` (NiceGUI), kept until every consumer has migrated.
   `tests/ui/` (fixtures + golden HTML) and `tests/test_web_golden.py` freeze the rendered chrome: when a change to
   the templates or `app.css` is intended, update the golden files in the same commit. (The former `redberry-webkit-ui`
-  repo, which synced these files to the Go/Java webkits, is retired: those two are no longer kept aligned.)
+  repo, which synced these files to the Go/Java webkits, is retired: the three webkits follow the same rules, each
+  with its own files.)
+  HTMX and ECharts are vendored in `web/static` (`htmx.min.js`, `echarts.min.js`, see `THIRD-PARTY.md`, never
+  edited): the layout loads HTMX itself (`/ui/_assets/htmx.min.js`); ECharts is only served — a project that charts
+  adds its own `<script>` tag pointing at `/ui/_assets/echarts.min.js`.
   Favicon/logo: `WebLayout(favicon=bytes, logo=bytes)` + `asset(name)` (host serves `/ui/_assets/favicon|logo`,
   `ASSET_CACHE_CONTROL`); `detect_image_content_type` = same magic-number set as webkit-go/-j (SVG included).
 
@@ -182,5 +186,24 @@ and passes *after* — see the style of the tests in `test_config.py` for
   `RateLimitExceeded` → 429, any unhandled exception → 500 `internal server error` (traceback only in the log).
   Projects raise `HTTPException` and never register their own handlers for these (an OpenAI-compatible API such as
   cli-agent-bridge, whose clients require `{"error": {...}}`, is the documented exception).
+  Closed APIs: while `API_TOKENS` holds no valid token every protected route answers 503 (`verify_api_token`);
+  there is no option to open the API without tokens, and `open_api_banner`/`api_tokens_field` say the API is
+  closed. Same-origin check: state-changing requests to `/ui` and `/auth/` with neither `Sec-Fetch-Site:
+  same-origin` nor a matching `Origin` are refused 403 by the `_origin_gate` middleware
+  (`origin_check.is_same_origin`, same logic as the Java webkit); `X-Forwarded-Host` counts only from
+  `trusted_proxies`.
   Behaviour that tests patch lives on `WebApp` attributes (`login_max_concurrent`, `login_verify_timeout_s`,
   `auth`, `config`, `layout`), read at request time. Tests: `tests/test_bootstrap.py`.
+
+- **`mcp.py`** — in-process MCP server for a webkit app (extras `[app,mcp]`: mcp >= 2, limits). The project builds its
+  own `MCPServer` (tools) and calls `mount_mcp(web, build_server)`; the module owns the transport side that is
+  identical for every service: stateless-JSON streamable HTTP at `/mcp` and `McpGuard` (global rate limit
+  `MCP_RATE_LIMIT` -> global concurrency cap `MCP_MAX_CONCURRENT` -> Bearer from `MCP_AUTH_TOKENS`, its own key,
+  never `API_TOKENS`, 503 when unset, constant-time compare). An unparseable `MCP_RATE_LIMIT` falls back to the
+  default (one warning per distinct bad value); over-cap requests wait up to 2 s (`CONCURRENCY_WAIT_S`) then 503.
+  Projects spread `MCP_CONFIG_DEFAULTS`/`MCP_CONFIG_FIELDS` into their `AppSpec`.
+  `build_server` is called on **every lifespan start** (the SDK session manager runs once per instance); the
+  endpoint object carries `__name__` because slowapi's middleware reads it; SDK DNS-rebinding protection is
+  disabled on purpose (tunnel forwards the public Host to 127.0.0.1; the Bearer gate covers the risk).
+  `current_client()` gives tools the caller's IP/User-Agent (ContextVar set by the guard). Guideline:
+  `~/.claude/guidelines/py-mcp.md`. Tests: `tests/test_mcp.py`.

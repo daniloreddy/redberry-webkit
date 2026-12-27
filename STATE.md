@@ -1,12 +1,11 @@
 # redberry-webkit — state and decisions
 
-Last updated: 2026-11-07. Read this before asking "what did we decide".
+Last updated: 2026-12-27. Read this before asking "what did we decide".
 
 ## Direction (user decisions)
 
-- **Everything becomes Python.** The Go and Java projects will be converted; `redberry-webkit-go`, `-j` and their
-  templates are no longer kept aligned (frozen). `redberry-webkit-ui` was merged into this package and retired:
-  `web/static/{app.css,app.js}`, `tests/ui/` (fixtures + golden HTML) are edited here.
+- **Python, Go and Java stay**, aligned to the same rules (decisions of 2026-12-27). `redberry-webkit-ui` is
+  retired and its files are edited here: `web/static/{app.css,app.js}`, `tests/ui/` (fixtures + golden HTML).
 - UI per project (no single shared UI). Text shown in the UI is **Italian**; code (comments, variables, classes,
   methods) is **English**; project docs are Italian. API error payloads stay English.
 - Config format is `.env` (`ConfigManager`).
@@ -21,8 +20,6 @@ Last updated: 2026-11-07. Read this before asking "what did we decide".
 - **Remove NiceGUI**: `redberry_webkit/ui.py`, the `nicegui` dependency, `tests/test_ui.py`, `tests/_nicegui_app.py`,
   the NiceGUI plugins in `tests/conftest.py`, notes in AGENTS.md/CHANGELOG. Only `ragbot` still imports it: migrate it
   first (or keep it on v0.6.0). Release as v0.8.0.
-- Convert the Go/Java projects to Python; before that, check that existing `auth.json` / `metrics.db` files load in
-  the Python webkit.
 - Existing Python projects (dca_signal, mid_service_py, parallax-py, PRO-form, ragbot) still carry a hand-copied
   bootstrap and pin v0.6.0.
 
