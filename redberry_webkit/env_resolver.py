@@ -6,10 +6,10 @@ from pathlib import Path
 
 
 def resolve_env_path() -> Path:
-    """Resolve the .env path: ENV_FILE env var > --env-file CLI flag > nearest .env from cwd."""
-    env_file_var = os.environ.get("ENV_FILE")
-    if env_file_var:
-        return Path(env_file_var)
+    """Resolve the .env path: --env-file CLI flag > ENV_FILE env var > .env in the current directory.
+
+    Parent directories are never searched.
+    """
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--env-file", type=str, default=None)
     try:
@@ -21,7 +21,7 @@ def resolve_env_path() -> Path:
         args = argparse.Namespace(env_file=None)
     if args.env_file:
         return Path(args.env_file)
-    from dotenv import find_dotenv
-
-    found = find_dotenv(usecwd=True)
-    return Path(found) if found else Path(".env")
+    env_file_var = os.environ.get("ENV_FILE")
+    if env_file_var:
+        return Path(env_file_var)
+    return Path.cwd() / ".env"
