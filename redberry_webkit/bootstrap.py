@@ -76,6 +76,7 @@ LOGIN_VERIFY_TIMEOUT_S = 10
 CONFIG_RELOAD_INTERVAL_S = 5
 CONFIG_RELOAD_ERROR_AFTER = 5
 METRICS_PURGE_INTERVAL_S = 3600
+REFRESH_INTERVAL_MIN_S = 2
 TOKEN_TTL_S = 7 * 24 * 3600
 
 _BEARER = HTTPBearer(auto_error=False)
@@ -409,9 +410,9 @@ class WebApp:
         return HTMLResponse(html, status_code=status_code)
 
     def _validate_config(self, updates: dict[str, str]) -> str | None:
-        if "REFRESH_INTERVAL" in updates and int(updates["REFRESH_INTERVAL"]) < 1:
+        if "REFRESH_INTERVAL" in updates and int(updates["REFRESH_INTERVAL"]) < REFRESH_INTERVAL_MIN_S:
             # An HTML min= attribute only constrains normal UI use, not a crafted POST.
-            return "Intervallo auto-refresh non valido (minimo 1s)"
+            return f"Intervallo auto-refresh non valido (minimo {REFRESH_INTERVAL_MIN_S}s)"
         if "METRICS_RETENTION_DAYS" in updates and int(updates["METRICS_RETENTION_DAYS"]) < 1:
             return "Retention metriche non valida (minimo 1 giorno)"
         if "RATE_LIMIT" in updates and not _RATE_LIMIT_RE.match(updates["RATE_LIMIT"]):

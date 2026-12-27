@@ -331,16 +331,25 @@ def test_config_page_rejects_new_value_with_clear_checkbox(client: TestClient, w
 def test_config_page_rejects_invalid_values(client: TestClient, web: WebApp) -> None:
     _login(client, web)
     bad_rate = client.post("/ui/config", data={"REFRESH_INTERVAL": "5", "RATE_LIMIT": "lots"})
-    bad_interval = client.post("/ui/config", data={"REFRESH_INTERVAL": "0", "RATE_LIMIT": "5/minute"})
+    bad_interval = client.post("/ui/config", data={"REFRESH_INTERVAL": "1", "RATE_LIMIT": "5/minute"})
     assert bad_rate.status_code == 400
     assert "Rate limit non valido" in bad_rate.text
     assert bad_interval.status_code == 400
-    assert "minimo 1s" in bad_interval.text
+    assert "minimo 2s" in bad_interval.text
     bad_retention = client.post(
         "/ui/config", data={"REFRESH_INTERVAL": "5", "RATE_LIMIT": "5/minute", "METRICS_RETENTION_DAYS": "0"}
     )
     assert bad_retention.status_code == 400
     assert "minimo 1 giorno" in bad_retention.text
+
+
+def test_config_page_accepts_minimum_refresh_interval(client: TestClient, web: WebApp) -> None:
+    _login(client, web)
+    response = client.post(
+        "/ui/config", data={"REFRESH_INTERVAL": "2", "RATE_LIMIT": "5/minute"}, follow_redirects=False
+    )
+    assert response.status_code == 303
+    assert web.config.get("REFRESH_INTERVAL") == "2"
 
 
 def test_project_validate_config_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
