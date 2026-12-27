@@ -71,7 +71,7 @@ SKELETON_DEFAULTS: dict[str, str] = {
     "API_TOKENS": "",
     "METRICS_RETENTION_DAYS": "30",
 }
-SKELETON_SECRET_KEYS: frozenset[str] = frozenset({"API_TOKENS"})
+SKELETON_SECRET_KEYS: frozenset[str] = frozenset({"API_TOKENS", "MCP_AUTH_TOKENS"})
 
 LOGIN_MAX_CONCURRENT = 4
 LOGIN_VERIFY_TIMEOUT_S = 10

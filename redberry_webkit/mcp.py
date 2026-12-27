@@ -2,8 +2,8 @@
 
 Optional extra ``redberry-webkit[mcp]`` (needs the ``app`` extra too). The project builds its own ``MCPServer`` with
 its tools (the SDK's ``mcp.server.mcpserver.MCPServer``, mcp >= 2); this module adds the transport side that is
-identical for every service: global rate limit -> global concurrency cap -> Bearer (``API_TOKENS``, fail-closed) ->
-streamable-HTTP handler at ``/mcp`` (stateless JSON). See ``~/.claude/guidelines/py-mcp.md``.
+identical for every service: global rate limit -> global concurrency cap -> Bearer (``MCP_AUTH_TOKENS``,
+fail-closed) -> streamable-HTTP handler at ``/mcp`` (stateless JSON). See ``~/.claude/guidelines/py-mcp.md``.
 """
 
 from __future__ import annotations
@@ -41,12 +41,22 @@ logger = logging.getLogger(__name__)
 
 MCP_PATH = "/mcp"
 DEFAULT_MAX_REQUEST_BODY_SIZE = 4 << 20
-CONCURRENCY_WAIT_S = 0.5
+CONCURRENCY_WAIT_S = 2.0
 
-MCP_CONFIG_DEFAULTS: dict[str, str] = {"MCP_RATE_LIMIT": "60/minute", "MCP_MAX_CONCURRENT": "8"}
+MCP_CONFIG_DEFAULTS: dict[str, str] = {
+    "MCP_AUTH_TOKENS": "",
+    "MCP_RATE_LIMIT": "60/minute",
+    "MCP_MAX_CONCURRENT": "8",
+}
 """Spread into ``AppSpec.config_defaults``."""
 
 MCP_CONFIG_FIELDS: list[ConfigField] = [
+    ConfigField(
+        "MCP_AUTH_TOKENS",
+        "MCP: token (Bearer, separati da virgola)",
+        help="Vuoto = /mcp chiuso, ogni richiesta riceve 503. Separati da API_TOKENS.",
+        password=True,
+    ),
     ConfigField(
         "MCP_RATE_LIMIT",
         "MCP: rate limit globale (es. 60/minute)",
@@ -73,7 +83,7 @@ def validation_message(exc: ValidationError) -> str:
 
 
 class McpGuard:
-    """ASGI wrapper for /mcp: global rate limit -> global concurrency cap -> bearer (API_TOKENS) -> handler.
+    """ASGI wrapper for /mcp: global rate limit -> global concurrency cap -> bearer (MCP_AUTH_TOKENS) -> handler.
 
     The two DoS guards are global (constant key), not per-IP: behind a tunnel every request shares one IP. They run
     before the bearer check so a flood with wrong tokens is limited too. Limits are read live from config.
@@ -85,15 +95,23 @@ class McpGuard:
         self._trusted_proxies = trusted_proxies
         self._limiter = FixedWindowRateLimiter(MemoryStorage())
         self._inflight = 0
+        self._bad_rate_limit: str | None = None
 
     def _rate_limited(self) -> int | None:
-        """Seconds until the window resets when over MCP_RATE_LIMIT, else None. Unparseable value = fail-open."""
+        """Seconds until the window resets when over MCP_RATE_LIMIT, else None. Unparseable value = the default."""
         raw = self._config.get("MCP_RATE_LIMIT", MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"])
         try:
             item = parse(raw)
         except ValueError:
-            logger.warning("MCP_RATE_LIMIT %r is not parseable; rate limiting disabled", raw)
-            return None
+            # Log only when the bad value changes: a flood of requests would otherwise flood the log.
+            if self._bad_rate_limit != raw:
+                self._bad_rate_limit = raw
+                logger.warning(
+                    "MCP_RATE_LIMIT %r is not parseable; using the default %s",
+                    raw,
+                    MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"],
+                )
+            item = parse(MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"])
         if self._limiter.hit(item, "global"):
             return None
         stats = self._limiter.get_window_stats(item, "global")
@@ -110,11 +128,11 @@ class McpGuard:
         return True
 
     def _auth_error(self, headers: Headers) -> JSONResponse | None:
-        raw = self._config.get("API_TOKENS", "")
-        if not raw.strip():
-            return JSONResponse({"detail": "MCP disabled: API_TOKENS not configured"}, status_code=503)
+        raw = self._config.get("MCP_AUTH_TOKENS", "")
         tokens = {t.strip() for t in raw.split(",") if t.strip()}
-        if not tokens or not verify_bearer_token(headers.get("authorization", ""), tokens):
+        if not tokens:
+            return JSONResponse({"detail": "MCP disabled: MCP_AUTH_TOKENS not configured"}, status_code=503)
+        if not verify_bearer_token(headers.get("authorization", ""), tokens):
             return JSONResponse(
                 {"detail": "Invalid or missing API token"}, status_code=401, headers={"WWW-Authenticate": "Bearer"}
             )

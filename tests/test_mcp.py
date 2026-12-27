@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -68,7 +69,7 @@ async def _wait(event: threading.Event) -> None:
 
 def make_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tokens: str) -> WebApp:
     env_file = tmp_path / ".env"
-    env_file.write_text(f"RATE_LIMIT=1000/minute\nAPI_TOKENS={tokens}\n", encoding="utf-8")
+    env_file.write_text(f"RATE_LIMIT=1000/minute\nMCP_AUTH_TOKENS={tokens}\n", encoding="utf-8")
     monkeypatch.setenv("ENV_FILE", str(env_file))
     monkeypatch.delenv("DEV", raising=False)
     (tmp_path / "static").mkdir()
@@ -122,12 +123,18 @@ def test_tools_list_has_input_and_output_schemas(client: TestClient) -> None:
     assert tools["probe_echo"]["outputSchema"]["type"] == "object"
 
 
-def test_blocked_without_tokens_is_503(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    w = make_web(tmp_path, monkeypatch, "")
+@pytest.mark.parametrize("tokens", ["", " , "])
+def test_blocked_without_tokens_is_503(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tokens: str) -> None:
+    w = make_web(tmp_path, monkeypatch, tokens)
     with TestClient(w.app) as c:
         response = rpc(c, "tools/list", auth={})
     assert response.status_code == 503
-    assert "API_TOKENS not configured" in response.json()["detail"]
+    assert "MCP_AUTH_TOKENS not configured" in response.json()["detail"]
+
+
+def test_api_tokens_do_not_open_mcp(client: TestClient, web: WebApp) -> None:
+    web.config.update_many({"API_TOKENS": "other"})
+    assert rpc(client, "tools/list", auth={"Authorization": "Bearer other"}).status_code == 401
 
 
 @pytest.mark.parametrize("auth", [{}, {"Authorization": "Bearer nope"}, {"Authorization": f"Token {TOKEN}"}])
@@ -146,9 +153,23 @@ def test_rate_limit_applies_before_bearer(client: TestClient, web: WebApp) -> No
     assert int(limited.headers["retry-after"]) >= 1
 
 
-def test_unparseable_rate_limit_fails_open(client: TestClient, web: WebApp) -> None:
+def test_unparseable_rate_limit_uses_the_default(
+    client: TestClient, web: WebApp, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Freeze the fixed-window clock (limits.storage.memory.time.time exists in the installed package)
+    # so the 60-call window cannot roll over mid-test.
+    monkeypatch.setattr("limits.storage.memory.time.time", lambda: 1_000_000.0)
     web.config.update_many({"MCP_RATE_LIMIT": "not-a-limit"})
-    assert rpc(client, "tools/list").status_code == 200
+    wrong = {"Authorization": "Bearer nope"}
+    with caplog.at_level(logging.WARNING, logger="redberry_webkit.mcp"):
+        assert [rpc(client, "tools/list", auth=wrong).status_code for _ in range(60)] == [401] * 60
+        limited = rpc(client, "tools/list", auth=wrong)
+    assert limited.status_code == 429
+    assert sum("not parseable" in record.getMessage() for record in caplog.records) == 1
+
+
+def test_mcp_tokens_are_masked_in_public_config(web: WebApp) -> None:
+    assert web.config.get_public()["MCP_AUTH_TOKENS"] == "***"
 
 
 def test_concurrency_cap_is_503(client: TestClient, web: WebApp) -> None:
