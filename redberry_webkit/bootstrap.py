@@ -7,7 +7,8 @@ FastAPI app plus the shared objects (config, auth, metrics, layout, limiter). Wh
 .env loading, logging with credential redaction, runtime config (hot reload), dashboard auth (login/logout
 routes, `/ui/*` gate), hourly metrics retention purge (`METRICS_RETENTION_DAYS`), `/health`, `/` redirect,
 the `/ui/config` page, branding assets, the shared static assets, rate limiting, security headers (nosniff,
-X-Frame-Options DENY) and the bearer-token dependency for API routes. `run` is the matching CLI entry point.
+X-Frame-Options DENY), the same-origin check for state-changing `/ui` and `/auth/` requests and the
+bearer-token dependency for API routes. `run` is the matching CLI entry point.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from .config import ConfigManager
 from .env_resolver import resolve_env_path
 from .logging_utils import CredentialFilter
 from .metrics import MetricsStore
+from .origin_check import is_same_origin
 from .timezone_utils import resolve_timezone
 from .web import (
     ASSET_CACHE_CONTROL,
@@ -234,6 +236,7 @@ class WebApp:
         self.app.add_exception_handler(Exception, _unhandled_error_handler)
         self.app.add_middleware(SlowAPIMiddleware)
         self.app.middleware("http")(self._auth_gate)
+        self.app.middleware("http")(self._origin_gate)
         # Registered last = outermost: also covers the gate's redirects and the static mounts.
         self.app.middleware("http")(self._security_headers)
         self.app.include_router(self._build_router())
@@ -385,6 +388,19 @@ class WebApp:
             if self.auth.verify_token(request.cookies.get(self.auth.cookie_name, "")):
                 return await call_next(request)
             return RedirectResponse(url="/login", status_code=302)
+        return await call_next(request)
+
+    async def _origin_gate(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        path = request.url.path
+        guarded = path == UI_PREFIX or path.startswith((UI_PREFIX + "/", "/auth/"))
+        peer = request.client.host if request.client else "unknown"
+        if guarded and not is_same_origin(request.method, request.headers, peer, self.trusted_proxies):
+            logger.warning(
+                "Cross-origin request refused: %s %s from %s", request.method, path, self._client_ip(request)
+            )
+            return JSONResponse(
+                {"detail": "Richiesta rifiutata: origine non valida"}, status_code=status.HTTP_403_FORBIDDEN
+            )
         return await call_next(request)
 
     async def _security_headers(self, request: Request, call_next: RequestResponseEndpoint) -> Response:

@@ -14,6 +14,8 @@ from pydantic import BaseModel, ValidationError
 from redberry_webkit.bootstrap import AppSpec, WebApp, body_error_detail, create_app, validation_detail
 from redberry_webkit.web import ConfigField, FieldType, NavItem, icon, metrics_retention_field
 
+SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
+
 
 def _spec(root: Path, **kwargs: object) -> AppSpec:
     (root / "static").mkdir(exist_ok=True)
@@ -52,7 +54,7 @@ def web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> WebApp:
 @pytest.fixture
 def client(web: WebApp) -> Iterator[TestClient]:
     # Context manager so the lifespan (metrics.init_db, background loops) runs.
-    with TestClient(web.app) as c:
+    with TestClient(web.app, headers=SAME_ORIGIN) as c:
         yield c
 
 
@@ -96,6 +98,34 @@ def test_security_headers_keep_a_route_own_value(web: WebApp) -> None:
 
     with TestClient(web.app) as c:
         assert c.get("/embeddable").headers["X-Frame-Options"] == "SAMEORIGIN"
+
+
+@pytest.mark.parametrize("path", ["/auth/login", "/auth/logout", "/ui/config"])
+def test_cross_origin_post_is_refused(client: TestClient, path: str) -> None:
+    response = client.post(path, headers={"Sec-Fetch-Site": "cross-site"})
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Richiesta rifiutata: origine non valida"}
+    assert response.headers["X-Frame-Options"] == "DENY"
+
+
+def test_post_without_origin_headers_is_refused(web: WebApp) -> None:
+    with TestClient(web.app) as c:
+        assert c.post("/auth/login").status_code == 403
+
+
+def test_matching_origin_is_accepted_without_sec_fetch_site(web: WebApp) -> None:
+    with TestClient(web.app) as c:
+        response = c.post("/auth/logout", headers={"Origin": "http://testserver"}, follow_redirects=False)
+    assert response.status_code == 303
+
+
+def test_api_routes_skip_the_origin_check(web: WebApp) -> None:
+    @web.app.post("/api/v1/hook")
+    async def hook() -> dict[str, str]:
+        return {"ok": "yes"}
+
+    with TestClient(web.app) as c:
+        assert c.post("/api/v1/hook", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
 
 
 def test_cookie_name_derives_from_slug(web: WebApp) -> None:
@@ -355,7 +385,7 @@ def test_config_page_accepts_minimum_refresh_interval(client: TestClient, web: W
 def test_project_validate_config_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENV_FILE", str(tmp_path / ".env"))
     w = create_app(_spec(tmp_path, validate_config=lambda u: "no way" if u.get("RATE_LIMIT") == "1/second" else None))
-    with TestClient(w.app) as c:
+    with TestClient(w.app, headers=SAME_ORIGIN) as c:
         _login(c, w)
         response = c.post("/ui/config", data={"REFRESH_INTERVAL": "5", "RATE_LIMIT": "1/second"})
     assert response.status_code == 400
