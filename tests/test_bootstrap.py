@@ -180,6 +180,20 @@ def test_example_endpoint_ok_and_rate_limited(client: TestClient, web: WebApp) -
     assert response.json() == {"detail": "rate limit exceeded: 2 per 1 minute"}
 
 
+def test_rate_limit_runs_before_the_token_check(client: TestClient, web: WebApp) -> None:
+    web.config.update_many({"RATE_LIMIT": "2/minute", "API_TOKENS": "abc123"})
+    wrong = {"Authorization": "Bearer nope"}
+    codes = [client.get("/api/v1/example", headers=wrong).status_code for _ in range(3)]
+    assert codes == [401, 401, 429]
+
+
+def test_rate_limit_counts_a_valid_request_once(client: TestClient, web: WebApp) -> None:
+    web.config.update_many({"RATE_LIMIT": "3/minute", "API_TOKENS": "abc123"})
+    good = {"Authorization": "Bearer abc123"}
+    codes = [client.get("/api/v1/example", headers=good).status_code for _ in range(4)]
+    assert codes == [200, 200, 200, 429]
+
+
 def test_api_closed_while_api_tokens_unset(client: TestClient, web: WebApp) -> None:
     detail = {"detail": "API disabled: API_TOKENS not configured"}
     for headers in ({}, {"Authorization": "Bearer abc123"}):

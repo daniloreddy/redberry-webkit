@@ -266,6 +266,13 @@ class WebApp:
         cap = self.spec.max_body_bytes
         return cap() if callable(cap) else cap
 
+    def _check_rate_limit(self, request: Request) -> None:
+        """Apply the route's own `limiter.limit` now; the decorator then sees it as done and does not count twice."""
+        if getattr(request.state, "_rate_limiting_complete", False):
+            return
+        self.limiter._check_request_limit(request, request.scope["endpoint"], False)
+        request.state._rate_limiting_complete = True
+
     def _api_tokens(self) -> set[str]:
         """The configured API tokens (comma-split, stripped); empty when API_TOKENS holds no valid token."""
         raw = self.config.get("API_TOKENS", "")
@@ -273,9 +280,14 @@ class WebApp:
 
     async def verify_api_token(
         self,
+        request: Request,
         credentials: HTTPAuthorizationCredentials | None = Depends(_BEARER),  # noqa: B008 - FastAPI dependency marker
     ) -> str | None:
-        """Depends() for routes outside /ui that need a bearer token; 503 while API_TOKENS has no valid token."""
+        """Depends() for routes outside /ui that need a bearer token; 503 while API_TOKENS has no valid token.
+
+        The route's rate limit is checked first: a flood with a wrong token gets 429, not an endless 401.
+        """
+        self._check_rate_limit(request)
         tokens = self._api_tokens()
         if not tokens:
             logger.error("API_TOKENS has no valid token; refusing API request")
