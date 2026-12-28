@@ -42,6 +42,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from .auth import AuthManager, client_ip, is_secure_context, purge_loop
 from .auth import verify_api_token as verify_bearer_token
+from .body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
 from .config import ConfigManager
 from .env_resolver import resolve_env_path
 from .logging_utils import CredentialFilter
@@ -62,6 +63,9 @@ logger = logging.getLogger(__name__)
 
 UI_PREFIX = "/ui"
 LOGIN_PATHS = frozenset({"/login", "/auth/login", "/auth/logout"})
+# /mcp has its own cap: `mount_mcp(max_request_body_size=...)`.
+BODY_LIMIT_EXEMPT_PATHS = frozenset({"/mcp"})
+
 UI_BYPASS_PREFIXES = (f"{UI_PREFIX}/_assets", f"{UI_PREFIX}/_static")
 
 SKELETON_DEFAULTS: dict[str, str] = {
@@ -99,6 +103,8 @@ class AppSpec:
     extra_head: str = ""
     routers: Sequence[APIRouter] = ()
     validate_config: Callable[[dict[str, str]], str | None] | None = None
+    max_body_bytes: int | Callable[[], int] = DEFAULT_MAX_BODY_BYTES
+    """Cap on every request body, 413 above it; a callable is read on every request (a config value)."""
 
 
 def _setup_logging(log_dir: Path) -> None:
@@ -234,6 +240,8 @@ class WebApp:
         self.app.add_exception_handler(RequestValidationError, _validation_error_handler)
         self.app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
         self.app.add_exception_handler(Exception, _unhandled_error_handler)
+        # Registered first = innermost: the 413 it raises reaches the exception handlers above.
+        self.app.add_middleware(BodyLimitMiddleware, limit=self._max_body_bytes, exempt=BODY_LIMIT_EXEMPT_PATHS)
         self.app.add_middleware(SlowAPIMiddleware)
         self.app.middleware("http")(self._auth_gate)
         self.app.middleware("http")(self._origin_gate)
@@ -253,6 +261,10 @@ class WebApp:
 
     def _rate_limit_key(self, request: Request) -> str:
         return self._client_ip(request)
+
+    def _max_body_bytes(self) -> int:
+        cap = self.spec.max_body_bytes
+        return cap() if callable(cap) else cap
 
     def _api_tokens(self) -> set[str]:
         """The configured API tokens (comma-split, stripped); empty when API_TOKENS holds no valid token."""
