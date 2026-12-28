@@ -192,6 +192,10 @@ and passes *after* — see the style of the tests in `test_config.py` for
   same-origin` nor a matching `Origin` are refused 403 by the `_origin_gate` middleware
   (`origin_check.is_same_origin`, same logic as the Java webkit); `X-Forwarded-Host` counts only from
   `trusted_proxies`.
+  Body cap: `BodyLimitMiddleware` (`body_limit.py`) raises 413 where the body is read, so the project's own exception
+  handlers shape the answer; `AppSpec.max_body_bytes` is an int or a callable; `/mcp` is exempt (own cap). Order on a
+  protected route: rate limit > token > handler. `verify_api_token` applies the route's `limiter.limit` itself and
+  marks the request as counted (`request.state._rate_limiting_complete`), so the slowapi decorator does not count twice.
   Behaviour that tests patch lives on `WebApp` attributes (`login_max_concurrent`, `login_verify_timeout_s`,
   `auth`, `config`, `layout`), read at request time. Tests: `tests/test_bootstrap.py`.
 

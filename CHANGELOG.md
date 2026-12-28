@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.21.0
+
+- **Every request body is capped.** New `AppSpec.max_body_bytes` (default 4 MiB, or a callable read on every request
+  for a value kept in config): a route that reads a larger body, declared or chunked, answers 413
+  `{"detail": "request body too large"}` through the app's own exception handlers. `/mcp` keeps its own cap
+  (`mount_mcp(max_request_body_size=...)`).
+- **Rate limit before the token.** On a route with `web.limiter.limit(...)` and `web.verify_api_token` the limit is
+  now checked first: a flood with a wrong token gets 429 instead of an endless 401. Routes do not change, a request
+  still counts once.
+- **CI**: GitHub Actions runs `scripts/checks.sh` on push and pull request to `main`.
+
+### Upgrading to 0.21.0
+
+- A project that receives more than 4 MiB (uploads, base64 images, attachments, database restore) must set
+  `max_body_bytes` in its `AppSpec`, forms under `/ui` included. A lower cap inside a route still works.
+- A project's own body-reading helper that only repeats the cap can be deleted.
+- Requests with a missing or wrong token now consume the client's rate limit.
+
 ## v0.20.0
 
 - **APIs closed without tokens.** While `API_TOKENS` holds no valid token, every route protected by

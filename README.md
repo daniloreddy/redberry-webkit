@@ -15,6 +15,7 @@ code, same behavior, imported once instead of rewritten project by project.
 | `credentials` | `watch_loop()` / `CredentialsStatus` — generic expiry monitor for an external CLI's OAuth credentials JSON |
 | `metrics` | `MetricsStore` — async request history on SQLite (record/get_stats/get_history/purge_old; `create_app` runs the purge hourly), free-form `extra` field for project-specific data |
 | `origin_check` | `is_same_origin()` — framework-free same-origin check for state-changing requests (`Sec-Fetch-Site`/`Origin` vs `Host`, trusted-proxy aware) |
+| `body_limit` | `BodyLimitMiddleware` — caps every request body (`AppSpec.max_body_bytes`, default 4 MiB, 413 above it); wired by `create_app` |
 | `mcp` | in-process MCP server at `/mcp`: `mount_mcp(web, build_server)` + `McpGuard` (rate limit, concurrency cap, Bearer on `MCP_AUTH_TOKENS`), extras `[app,mcp]` |
 
 Every module takes project-specific values (paths, cookie names, TTLs, JSON
@@ -26,7 +27,7 @@ values.
 `requirements.txt`:
 
 ```
-redberry-webkit @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.20.0
+redberry-webkit @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.21.0
 ```
 
 ```bash
