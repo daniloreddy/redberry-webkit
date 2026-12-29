@@ -79,6 +79,19 @@ def test_ui_requires_auth_redirects_to_login(client: TestClient) -> None:
     assert response.headers["location"] == "/login"
 
 
+def test_ui_htmx_request_with_expired_session_gets_hx_redirect(client: TestClient) -> None:
+    response = client.get("/ui/config", headers={"HX-Request": "true"}, follow_redirects=False)
+    assert response.status_code == 200
+    assert response.headers["HX-Redirect"] == "/login"
+    assert response.text == ""
+
+
+def test_ui_request_without_htmx_header_still_redirects(client: TestClient) -> None:
+    response = client.get("/ui/config", follow_redirects=False)
+    assert response.status_code == 302
+    assert response.headers["location"] == "/login"
+
+
 def test_docs_disabled_when_not_dev(client: TestClient) -> None:
     assert client.get("/docs").status_code == 404
     assert client.get("/openapi.json").status_code == 404

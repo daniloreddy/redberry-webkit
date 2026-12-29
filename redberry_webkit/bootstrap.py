@@ -411,6 +411,10 @@ class WebApp:
         if path == UI_PREFIX or path.startswith(UI_PREFIX + "/"):
             if self.auth.verify_token(request.cookies.get(self.auth.cookie_name, "")):
                 return await call_next(request)
+            if request.headers.get("HX-Request") == "true":
+                # htmx swap: a 302 would fetch /login and inject it inside the fragment;
+                # HX-Redirect makes htmx leave the page instead.
+                return Response(status_code=200, headers={"HX-Redirect": "/login"})
             return RedirectResponse(url="/login", status_code=302)
         return await call_next(request)
 
