@@ -20,6 +20,7 @@ from ..metrics import MetricsStore
 from ..web import NavItem
 from ..web import icon as _icon
 from .app_css import validate_app_css
+from .custom import CustomComponent, load_custom
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
 from .pages import UI_PREFIX, Page, PageHandler, PageRequest, PageResponse
 
@@ -45,6 +46,14 @@ class WebkitApp(ABC):
 
     def config(self) -> Sequence[ConfigKey]:
         """The config keys the app declares; empty by default."""
+        return ()
+
+    def custom(self) -> Sequence[CustomComponent]:
+        """The custom components the app declares; empty by default.
+
+        Each needs the owner's approval and a written `reason`; `build` checks the names, the flags
+        and the `static/custom/` files at startup, before the engine exists.
+        """
         return ()
 
 
@@ -141,10 +150,11 @@ class _ResolvedRoute:
 class RunningApp:
     """The built app: its ASGI entry point, the page hrefs and a session cookie for tests."""
 
-    def __init__(self, web: WebApp, pages: Sequence[Page]) -> None:
+    def __init__(self, web: WebApp, pages: Sequence[Page], custom_components: Sequence[CustomComponent] = ()) -> None:
         """Build from the wired engine and the declared pages; library-internal, `build()` returns it."""
         self._web = web
         self._pages = list(pages)
+        self._custom = list(custom_components)
 
     @property
     def asgi(self) -> ASGIApp:
@@ -155,6 +165,11 @@ class RunningApp:
         """The public URL of every declared page, in order, then the settings page."""
         return [page.href for page in self._pages] + [_CONFIG_ROUTE]
 
+    @property
+    def custom_components(self) -> tuple[CustomComponent, ...]:
+        """The declared custom components, in declaration order: what the UI audit accepts classes/scripts of."""
+        return tuple(self._custom)
+
     def session_cookie(self) -> dict[str, str]:
         """A valid session cookie as `{name: token}`: for tests, to skip the login form."""
         return {self._web.auth.cookie_name: self._web.auth.create_token()}
@@ -163,18 +178,21 @@ class RunningApp:
 def build(app: WebkitApp) -> RunningApp:
     """Validate the declaration, wire the engine, register the pages' routes and set the nav.
 
-    Every validation that does not need the `WebApp` (identity, config keys, `static/`, `app.css`)
-    runs before the engine is created. The nav is the pages in declaration order, then
-    `Impostazioni` at `/ui/config`.
+    Every validation that does not need the `WebApp` (identity, config keys, `static/`, `app.css`,
+    custom components) runs before the engine is created, so a refusal opens no port. The nav is the
+    pages in declaration order, then `Impostazioni` at `/ui/config`.
     """
     info = app.info()
     keys = resolve_keys(app.config())
+    custom = list(app.custom())
     static_dir = info.project_root / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
     app_css = static_dir / "app.css"
     has_css = app_css.is_file()
     if has_css:
         validate_app_css(app_css.read_text(encoding="utf-8"))
+    head = f'<link rel="stylesheet" href="{_CSS_HREF}">' if has_css else ""
+    head += str(load_custom(custom, static_dir))
     spec = AppSpec(
         name=info.name,
         slug=info.slug,
@@ -183,7 +201,7 @@ def build(app: WebkitApp) -> RunningApp:
         config_fields=config_fields(keys),
         config_defaults=defaults(keys),
         secret_keys=secret_keys(keys),
-        extra_head=f'<link rel="stylesheet" href="{_CSS_HREF}">' if has_css else "",
+        extra_head=head,
     )
     web = WebApp(spec)
     ctx = AppContext(web, info.name)
@@ -196,7 +214,7 @@ def build(app: WebkitApp) -> RunningApp:
     web.layout.nav_items.append(NavItem(_SETTINGS_LABEL, _CONFIG_ROUTE, _icon("sliders")))
     web.layout.footer_right = info.footer_right
     web.layout.lang = info.lang
-    return RunningApp(web, ctx._pages)
+    return RunningApp(web, ctx._pages, custom)
 
 
 def run(running: RunningApp, import_string: str) -> None:

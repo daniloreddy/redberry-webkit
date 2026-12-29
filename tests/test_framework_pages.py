@@ -506,3 +506,15 @@ def test_text_refuses_html(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cont
         pytest.raises(ValueError, match="does not send HTML"),
     ):
         client.get("/ui/")
+
+
+@pytest.mark.parametrize("name", ["Content-Type", "content-type", "CONTENT-TYPE"])
+def test_text_refuses_a_content_type_header(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    async def handler(req: PageRequest) -> PageResponse:
+        return req.text("x", headers={name: "text/html"})
+
+    with (
+        _running_client(tmp_path, monkeypatch, handler) as client,
+        pytest.raises(ValueError, match="set the content type with content_type"),
+    ):
+        client.get("/ui/")

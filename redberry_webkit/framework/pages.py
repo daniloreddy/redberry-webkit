@@ -292,6 +292,8 @@ class PageRequest:
             raise ValueError(f"content type must start with text/: {content_type}")
         extra: dict[str, str] = {}
         for name, value in (headers or {}).items():
+            if name.lower() == "content-type":
+                raise ValueError("set the content type with content_type")
             _check_header_name(name)
             _check_header_value(name, value)
             extra[name] = value

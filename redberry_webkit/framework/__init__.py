@@ -19,6 +19,7 @@ from ..components import (
 )
 from .app import AppContext, RunningApp, WebkitApp, build, run
 from .app_css import validate_app_css
+from .custom import CustomComponent
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
 from .pages import FormValues, Page, PageHandler, PageRequest, PageResponse, Upload
 
@@ -33,6 +34,7 @@ __all__ = [
     "Column",
     "Component",
     "ConfigKey",
+    "CustomComponent",
     "FormErrors",
     "FormField",
     "FormValues",
