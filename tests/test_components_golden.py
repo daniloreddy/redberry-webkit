@@ -1,4 +1,4 @@
-"""Golden files of the structure components and chart (COMPONENTS.md §Structure, §Charts)."""
+"""Golden files of the structure, chart and data components (COMPONENTS.md §Structure, §Charts, §Data)."""
 
 from __future__ import annotations
 
@@ -38,6 +38,69 @@ CASES: dict[str, Callable[[], Component]] = {
     "pre-empty": lambda: ui.pre(""),
     "link-internal": lambda: ui.link('Open "x"', "/ui/items?id=1&a=b"),
     "link-external": lambda: ui.link("Docs", "https://example.com/a"),
+    "cards": lambda: ui.cards(
+        ui.Card("Orders", "42"),
+        ui.Card("Errors <24h>", '"7" & more', ui.Tone.NEGATIVE),
+    ),
+    "cards-tones": lambda: ui.cards(
+        ui.Card("Primary", "1", ui.Tone.PRIMARY),
+        ui.Card("Positive", "1", ui.Tone.POSITIVE),
+        ui.Card("Negative", "1", ui.Tone.NEGATIVE),
+        ui.Card("Info", "1", ui.Tone.INFO),
+        ui.Card("Warning", "1", ui.Tone.WARNING),
+    ),
+    "table": lambda: ui.table(
+        [
+            ui.Column.left("Name & id"),
+            ui.Column.right_aligned("Qty"),
+            ui.Column.left("Note"),
+            ui.Column.left("Link"),
+            ui.Column.left("State"),
+        ],
+        [
+            [
+                ui.Cell.text("Alpha <1>"),
+                ui.Cell.number("1.234"),
+                ui.Cell.muted("n/a"),
+                ui.Cell.link("Open", "/ui/a/1"),
+                ui.Cell.status(ui.StatusKind.OK, "OK"),
+            ],
+            [
+                ui.Cell.text("Beta"),
+                ui.Cell.number("5"),
+                ui.Cell.muted("-"),
+                ui.Cell.link("Docs", "https://example.com"),
+                ui.Cell.status(ui.StatusKind.ERR, "Failed", "boom <1>"),
+            ],
+        ],
+    ),
+    "table-empty": lambda: ui.table(
+        [ui.Column.left("Name"), ui.Column.right_aligned("Qty")],
+        [],
+    ),
+    "table-sortable": lambda: ui.table(
+        [
+            ui.Column.left("Name", "name"),
+            ui.Column.right_aligned("Qty", "qty"),
+            ui.Column.left("Note"),
+        ],
+        [[ui.Cell.text("Alpha"), ui.Cell.number("1"), ui.Cell.muted("-")]],
+        ui.Sort("qty", False),
+        "/ui/items?q=a",
+    ),
+    "table-progress": lambda: ui.table(
+        [ui.Column.left("Folder"), ui.Column.right_aligned("Usage")],
+        [
+            [ui.Cell.text("INBOX"), ui.Cell.progress(45, "45 %")],
+            [ui.Cell.text("Sent <1>"), ui.Cell.progress(0, "0 %")],
+        ],
+    ),
+    "status-ok": lambda: ui.status(ui.StatusKind.OK, PROBE),
+    "status-warn": lambda: ui.status(ui.StatusKind.WARN, "Slow"),
+    "status-info": lambda: ui.status(ui.StatusKind.INFO, "Streaming"),
+    "status-err": lambda: ui.status(ui.StatusKind.ERR, "Failed"),
+    "status-err-detail": lambda: ui.status(ui.StatusKind.ERR, "Failed", 'boom <1> & "x"'),
+    "keyvalues": lambda: ui.key_values([("Name", "Alpha <1>"), ("Count", "1.234"), ("Quote", '"q" & r')]),
     "chart": lambda: ui.chart({"title": {"text": 'A "b" <c>'}, "series": [{"type": "bar", "data": [1, 2]}]}),
     "chart-height": lambda: ui.chart({"series": [{"type": "line", "data": [3]}]}, 200),
 }

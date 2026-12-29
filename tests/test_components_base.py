@@ -13,6 +13,16 @@ def test_component_cannot_be_built_outside_the_library() -> None:
         Component(object(), "x", Markup(""))
 
 
+def test_component_does_not_store_the_seal() -> None:
+    component = ui.text("x")
+    assert not hasattr(component, "_seal")
+
+
+def test_bullet_list_refuses_a_bare_string() -> None:
+    with pytest.raises(TypeError, match="must be a sequence"):
+        ui.bullet_list("abc")
+
+
 def test_section_rejects_raw_html_children() -> None:
     with pytest.raises(TypeError):
         ui.section("A", "raw")

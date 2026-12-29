@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Final
 
 from markupsafe import Markup
@@ -18,13 +18,12 @@ _RE_SORT_KEY: Final = re.compile(r"[a-z0-9_.-]+")
 class Component:
     """A catalogue component: sealed, built only by `make` inside the library."""
 
-    __slots__ = ("_seal", "_kind", "_html")
+    __slots__ = ("_kind", "_html")
 
     def __init__(self, seal: object, kind: str, html: Markup) -> None:
-        """Refuse anything not built through `make` (which holds the private `_SEAL`)."""
+        """Refuse anything not built through `make` (which passes the private `_SEAL`)."""
         if seal is not _SEAL:
             raise TypeError("components are built only with the functions of ui")
-        self._seal = seal
         self._kind = kind
         self._html = html
 
@@ -73,6 +72,15 @@ def check_text(what: str, value: object) -> str:
     if not text.strip():
         raise ValueError(f"{what} must not be blank")
     return text
+
+
+def check_sequence(what: str, value: object) -> Sequence[object]:
+    """Return a required sequence; a str/bytes is refused (iterating one would yield characters)."""
+    if value is None:
+        raise ValueError(f"{what} is required")
+    if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence):
+        raise TypeError(f"{what} must be a sequence, got {type(value).__name__}")
+    return value
 
 
 def check_href(href: object) -> str:

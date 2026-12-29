@@ -8,7 +8,7 @@ from enum import StrEnum
 
 from markupsafe import Markup
 
-from .base import Component, check_href, check_present, check_text, join, make, rel_attr
+from .base import Component, check_href, check_present, check_sequence, check_text, join, make, rel_attr
 
 
 class BannerKind(StrEnum):
@@ -77,10 +77,11 @@ def muted(s: str) -> Component:
 
 def bullet_list(items: Sequence[str]) -> Component:
     """A bulleted list of texts: not empty, no blank item."""
-    if not items:
+    entries = check_sequence("list items", items)
+    if not entries:
         raise ValueError("list must not be empty")
     entry = Markup("<li>{}</li>")
-    body = Markup("".join(entry.format(check_text("list item", item)) for item in items))
+    body = Markup("".join(entry.format(check_text("list item", item)) for item in entries))
     return make("list", Markup('<ul class="wk-list">{}</ul>').format(body))
 
 
