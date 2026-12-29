@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from markupsafe import Markup
 
 from redberry_webkit.framework import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
 from redberry_webkit.web import FieldType
@@ -22,6 +23,13 @@ def test_app_info_accepts_a_minimal_declaration() -> None:
 def test_app_info_refuses_a_blank_name(name: str) -> None:
     with pytest.raises(ValueError, match="name must not be blank"):
         AppInfo(name, "my_app", ROOT)
+
+
+def test_app_info_refuses_markup_name_and_footer_right() -> None:
+    with pytest.raises(TypeError, match="plain string"):
+        AppInfo(Markup("My App"), "my_app", ROOT)
+    with pytest.raises(TypeError, match="plain string"):
+        AppInfo("My App", "my_app", ROOT, footer_right=Markup("<b>x</b>"))
 
 
 @pytest.mark.parametrize("slug", ["", "MyApp", "1app", "my-app", "my app", "my.app", "_app"])

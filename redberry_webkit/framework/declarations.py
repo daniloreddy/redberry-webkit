@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from redberry_webkit.components.base import check_present, check_text
 from redberry_webkit.web import ConfigField, FieldType, api_tokens_field, metrics_retention_field
 
 _SLUG_RE = re.compile(r"[a-z][a-z0-9_]*")
@@ -32,8 +33,8 @@ class AppInfo:
     lang: str = "it"
 
     def __post_init__(self) -> None:
-        if not self.name.strip():
-            raise ValueError("AppInfo.name must not be blank")
+        check_text("AppInfo.name", self.name)
+        check_present("AppInfo.footer_right", self.footer_right)
         if not _SLUG_RE.fullmatch(self.slug):
             raise ValueError(f"AppInfo.slug must match [a-z][a-z0-9_]*: {self.slug!r}")
 

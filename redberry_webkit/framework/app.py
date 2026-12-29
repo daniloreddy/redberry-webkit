@@ -1,0 +1,293 @@
+"""The framework layer that turns a `WebkitApp` declaration into a running FastAPI app."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
+
+from fastapi import Request, Response
+from starlette.routing import Route
+from starlette.types import ASGIApp
+
+from ..bootstrap import AppSpec, WebApp
+from ..bootstrap import run as _bootstrap_run
+from ..components.base import check_text
+from ..config import ConfigManager
+from ..metrics import MetricsStore
+from ..web import NavItem
+from ..web import icon as _icon
+from .app_css import validate_app_css
+from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
+from .pages import UI_PREFIX, Page, PageHandler, PageRequest, PageResponse
+
+if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
+
+_CONFIG_ROUTE: Final = f"{UI_PREFIX}/config"
+_RESERVED_PREFIX: Final = f"{UI_PREFIX}/_"
+_CSS_HREF: Final = f"{UI_PREFIX}/_static/app.css"
+_SETTINGS_LABEL: Final = "Impostazioni"
+
+
+class WebkitApp(ABC):
+    """What an app declares: its identity (`info`), its config keys (`config`) and its pages (`register`)."""
+
+    @abstractmethod
+    def info(self) -> AppInfo:
+        """The app's identity: name, slug, project root, footer text and language."""
+
+    @abstractmethod
+    def register(self, ctx: AppContext) -> None:
+        """Declare pages, background loops and lifecycle hooks; called once, at build time."""
+
+    def config(self) -> Sequence[ConfigKey]:
+        """The config keys the app declares; empty by default."""
+        return ()
+
+
+class AppContext:
+    """What the app can do while it registers: read config, metrics, timezone and data directory,
+    declare pages, start background loops and hook the lifecycle.
+
+    After `register` returns, every method that registers something raises `RuntimeError`. It
+    never exposes the `WebApp` or the FastAPI app.
+    """
+
+    def __init__(self, web: WebApp, app_name: str) -> None:
+        """Build a context; library-internal, `build()` creates it and closes it after `register`."""
+        self._web = web
+        self._app_name = app_name
+        self._pages: list[Page] = []
+        self._open = True
+
+    @property
+    def config(self) -> ConfigManager:
+        """The config manager: hot-reloaded values and the declared defaults."""
+        return self._web.config
+
+    @property
+    def metrics(self) -> MetricsStore:
+        """The request metrics store."""
+        return self._web.metrics
+
+    @property
+    def timezone(self) -> ZoneInfo:
+        """The zone for displaying timestamps (boot-time `TZ`)."""
+        return self._web.display_tz
+
+    @property
+    def data_dir(self) -> Path:
+        """The state directory."""
+        return self._web.data_dir
+
+    @property
+    def app_name(self) -> str:
+        """The application name, as declared in `AppInfo.name`."""
+        return self._app_name
+
+    def page(self, path: str, title: str, icon: str, handler: PageHandler) -> Page:
+        """Declare a page behind the login, with its menu entry.
+
+        `path` starts with `/` (`/` is the home); served at `/ui` + path. `icon` is a name
+        accepted by `redberry_webkit.web.icon` (an unknown name is a `ValueError`). Returns the
+        page, to chain its secondary routes.
+        """
+        self._require_open()
+        title = check_text("page title", title)
+        if not str(_icon(icon)):
+            raise ValueError(f"unknown icon: {icon!r}")
+        page = Page(self, path, title, icon, handler)
+        self._pages.append(page)
+        return page
+
+    def background(self, factory: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        """Run `factory()` as a task for the app's lifetime (started at startup, cancelled at shutdown)."""
+        self._require_open()
+        self._web.add_background(factory)
+
+    def on_startup(self, hook: Callable[[], Awaitable[None] | None]) -> None:
+        """Run `hook()` once at startup, before the background tasks (fail-fast initialization)."""
+        self._require_open()
+        self._web.add_startup(hook)
+
+    def on_shutdown(self, hook: Callable[[], Awaitable[None] | None]) -> None:
+        """Run `hook()` once at shutdown, after the background tasks are cancelled (orderly close)."""
+        self._require_open()
+        self._web.add_shutdown(hook)
+
+    def _require_open(self) -> None:
+        """Raise once `register` has returned: nothing may register after that point."""
+        if not self._open:
+            raise RuntimeError("registration is closed")
+
+    def _close(self) -> None:
+        """Close the registration window; library-internal, `build()` calls it."""
+        self._open = False
+
+
+@dataclass(frozen=True)
+class _ResolvedRoute:
+    """A route ready to register: effective path, owning page, handler."""
+
+    method: str
+    path: str
+    page: Page
+    handler: PageHandler
+
+
+class RunningApp:
+    """The built app: its ASGI entry point, the page hrefs and a session cookie for tests."""
+
+    def __init__(self, web: WebApp, pages: Sequence[Page]) -> None:
+        """Build from the wired engine and the declared pages; library-internal, `build()` returns it."""
+        self._web = web
+        self._pages = list(pages)
+
+    @property
+    def asgi(self) -> ASGIApp:
+        """The ASGI application: `run(running, "pkg.main:asgi")` serves it with uvicorn."""
+        return self._web.app
+
+    def page_hrefs(self) -> list[str]:
+        """The public URL of every declared page, in order, then the settings page."""
+        return [page.href for page in self._pages] + [_CONFIG_ROUTE]
+
+    def session_cookie(self) -> dict[str, str]:
+        """A valid session cookie as `{name: token}`: for tests, to skip the login form."""
+        return {self._web.auth.cookie_name: self._web.auth.create_token()}
+
+
+def build(app: WebkitApp) -> RunningApp:
+    """Validate the declaration, wire the engine, register the pages' routes and set the nav.
+
+    Every validation that does not need the `WebApp` (identity, config keys, `static/`, `app.css`)
+    runs before the engine is created. The nav is the pages in declaration order, then
+    `Impostazioni` at `/ui/config`.
+    """
+    info = app.info()
+    keys = resolve_keys(app.config())
+    static_dir = info.project_root / "static"
+    static_dir.mkdir(parents=True, exist_ok=True)
+    app_css = static_dir / "app.css"
+    has_css = app_css.is_file()
+    if has_css:
+        validate_app_css(app_css.read_text(encoding="utf-8"))
+    spec = AppSpec(
+        name=info.name,
+        slug=info.slug,
+        project_root=info.project_root,
+        nav_items=(),
+        config_fields=config_fields(keys),
+        config_defaults=defaults(keys),
+        secret_keys=secret_keys(keys),
+        extra_head=f'<link rel="stylesheet" href="{_CSS_HREF}">' if has_css else "",
+    )
+    web = WebApp(spec)
+    ctx = AppContext(web, info.name)
+    app.register(ctx)
+    ctx._close()
+    routes = _resolve_routes(ctx._pages)
+    for route in routes:
+        web.app.router.routes.append(Route(route.path, endpoint=_make_endpoint(route, web), methods=[route.method]))
+    web.layout.nav_items = [NavItem(page.title, page.href, _icon(page.icon)) for page in ctx._pages]
+    web.layout.nav_items.append(NavItem(_SETTINGS_LABEL, _CONFIG_ROUTE, _icon("sliders")))
+    web.layout.footer_right = info.footer_right
+    web.layout.lang = info.lang
+    return RunningApp(web, ctx._pages)
+
+
+def run(running: RunningApp, import_string: str) -> None:
+    """Serve `running` with uvicorn (`--host`, `--port`, `--dev`, `--env-file`).
+
+    `import_string` names the ASGI app to serve, e.g. `"app.main:asgi"` where `asgi = running.asgi`.
+    """
+    _bootstrap_run(import_string, running._web)
+
+
+def _make_endpoint(route: _ResolvedRoute, web: WebApp) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+    """Build the Starlette endpoint of a route: call the handler, refuse anything but a PageResponse."""
+    page = route.page
+    handler = route.handler
+
+    async def endpoint(request: Request) -> Response:
+        result = await handler(PageRequest(request, page, web))
+        if not isinstance(result, PageResponse):
+            raise TypeError(f"page handler must return a PageResponse, got {type(result).__name__}")
+        return result.response
+
+    return endpoint
+
+
+def _resolve_routes(pages: Sequence[Page]) -> list[_ResolvedRoute]:
+    """Validate the pages and return every route to register, the literal paths first."""
+    if not pages:
+        raise ValueError("no page declared: register at least one page")
+    paths: set[str] = set()
+    taken: set[str] = set()
+    routes: list[_ResolvedRoute] = []
+    for page in pages:
+        _check_page_path(page.path)
+        if page.path in paths:
+            raise ValueError(f"duplicate page path: {page.path}")
+        paths.add(page.path)
+        _add(routes, taken, "GET", page.href, page, page.handler)
+        for route in page.routes:
+            sub_path = _check_sub_path(route.sub_path) if route.sub_path else ""
+            effective = page.href if not sub_path else page.base + sub_path
+            _add(routes, taken, route.method, effective, page, route.handler)
+    # The first matching route in registration order wins: a literal route such as /rows must come
+    # before a parametrised one such as /{id}, whatever order they were declared.
+    routes.sort(key=lambda route: 1 if "{" in route.path else 0)
+    return routes
+
+
+def _add(
+    routes: list[_ResolvedRoute],
+    taken: set[str],
+    method: str,
+    path: str,
+    page: Page,
+    handler: PageHandler,
+) -> None:
+    """Append a route, refusing the framework's reserved paths and a collision with a taken one."""
+    if path == _CONFIG_ROUTE or path.startswith(f"{_CONFIG_ROUTE}/") or path.startswith(_RESERVED_PREFIX):
+        raise ValueError(f"route {method} {path} is reserved by the framework")
+    key = f"{method} {path}"
+    if key in taken:
+        raise ValueError(f"route collision: {method} {path}")
+    taken.add(key)
+    routes.append(_ResolvedRoute(method, path, page, handler))
+
+
+def _check_page_path(path: str) -> None:
+    """Validate a declared page path: literal, single `/`, nothing the framework reserves."""
+    if not path.startswith("/"):
+        raise ValueError(f"page path must start with /: {path}")
+    if "{" in path or "}" in path:
+        raise ValueError(f"page path must not contain path parameters, use a sub route: {path}")
+    _check_path_chars("page path", path)
+    if path == "/config" or path.startswith("/_"):
+        raise ValueError(f"page path is reserved by the framework: {path}")
+    if ".." in path or "//" in path:
+        raise ValueError(f"page path must not contain .. or //: {path}")
+    if len(path) > 1 and path.endswith("/"):
+        raise ValueError(f"page path must not end with /: {path}")
+
+
+def _check_sub_path(sub_path: str) -> str:
+    """Validate a sub path of a page: single `/`, no traversal."""
+    if not sub_path.startswith("/"):
+        raise ValueError(f"sub path must start with /: {sub_path}")
+    _check_path_chars("sub path", sub_path)
+    if ".." in sub_path or "//" in sub_path:
+        raise ValueError(f"sub path must not contain .. or //: {sub_path}")
+    return sub_path
+
+
+def _check_path_chars(what: str, path: str) -> None:
+    """Refuse the characters a declared path must never carry: they make the route unreachable or ambiguous."""
+    if any(ch in "?#%\\ " or ch < " " or ch == "\x7f" for ch in path):
+        raise ValueError(f"{what} must not contain ?, #, %, a backslash, white space or a control character: {path}")
