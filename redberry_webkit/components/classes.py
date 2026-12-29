@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 #: Every CSS class an application template may use: the catalogue and the chrome of COMPONENTS.md.
-#: A test keeps it equal to the classes the goldens and `app.css` really use: no dead entry, no missing one.
+#: A test checks that every class used by the goldens is listed here.
 ALLOWED_CLASSES: Final = frozenset(
     {
         # chrome
