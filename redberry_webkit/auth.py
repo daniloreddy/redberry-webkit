@@ -106,7 +106,7 @@ class AuthManager:
 
     @property
     def ui_storage_secret(self) -> str:
-        """Per-install secret for NiceGUI's app.storage.user encryption."""
+        """Per-install secret for the legacy `ui` module's app.storage.user encryption."""
         secret: str = self._data["ui_storage_secret"]
         return secret
 
