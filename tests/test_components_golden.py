@@ -1,17 +1,26 @@
-"""Golden files of the catalogue components (COMPONENTS.md §Structure, §Charts, §Data, §Actions, §Forms)."""
+"""Golden files of the catalogue components (COMPONENTS.md): one case per golden file."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from golden_util import same_html
 
-from redberry_webkit.components import BannerKind, Component, ui
+from redberry_webkit.components import ALLOWED_CLASSES, BannerKind, Component, ui
 
 PROBE = 'a < b & "c"'
 GOLDEN_DIR = Path(__file__).parent / "ui" / "golden" / "components"
+
+_SEARCH_FIELDS: list[ui.FormField] = [
+    ui.FormField.search("q", "Query", value="T"),
+    ui.FormField.select("kind", "Kind", [("a", "Alpha"), ("b", "Beta")], value="b"),
+    ui.FormField.date("from", "From", value="2026-01-31"),
+    ui.FormField.hidden("state", "x&y"),
+]
 
 CASES: dict[str, Callable[[], Component]] = {
     "section": lambda: ui.section("Orders & <stock>", ui.text(PROBE), ui.muted("Updated")),
@@ -201,6 +210,20 @@ CASES: dict[str, Callable[[], Component]] = {
     ),
     "chart": lambda: ui.chart({"title": {"text": 'A "b" <c>'}, "series": [{"type": "bar", "data": [1, 2]}]}),
     "chart-height": lambda: ui.chart({"series": [{"type": "line", "data": [3]}]}, 200),
+    "results": lambda: ui.results("list", ui.text("T")),
+    "search-form": lambda: ui.search_form("/ui/items", list(_SEARCH_FIELDS), "Search"),
+    "search-form-live": lambda: ui.search_form("/ui/items", list(_SEARCH_FIELDS), "Search", results_id="list"),
+    "pager": lambda: ui.pager(ui.Pager(2, 25, 120, [25, 50, 100], "/ui/items?kind=a&q=x y")),
+    "pager-single": lambda: ui.pager(ui.Pager(1, 25, 10, [25, 50, 100], "/ui/items?kind=a&q=x y")),
+    "pager-empty": lambda: ui.pager(ui.Pager(1, 25, 0, [25, 50, 100], "/ui/items?kind=a&q=x y")),
+    "live": lambda: ui.live(
+        10,
+        "/ui/live-test",
+        UTC,
+        ui.text("Body"),
+        now=datetime(2026, 1, 2, 10, 20, 30, tzinfo=UTC),
+    ),
+    "custom": lambda: ui.custom("demo-rows", {"endpoint": "/ui/rows", "title": 'Say "hi" <b>'}),
 }
 
 
@@ -208,3 +231,19 @@ CASES: dict[str, Callable[[], Component]] = {
 def test_component_matches_golden(name: str) -> None:
     golden = (GOLDEN_DIR / f"{name}.html").read_text(encoding="utf-8")
     same_html(str(CASES[name]().__html__()), golden)
+
+
+def test_every_golden_file_has_a_case() -> None:
+    """The set of CASES keys equals the set of the golden file stems."""
+    stems = {path.stem for path in GOLDEN_DIR.glob("*.html")}
+    assert stems == set(CASES)
+
+
+def test_every_golden_class_is_allowed() -> None:
+    """Every class in the component and chrome goldens is in ALLOWED_CLASSES (custom `x-` classes excluded)."""
+    used: set[str] = set()
+    for path in sorted(GOLDEN_DIR.glob("*.html")) + sorted(GOLDEN_DIR.parent.glob("*.html")):
+        for match in re.finditer(r'class="([^"]*)"', path.read_text(encoding="utf-8")):
+            used.update(name for name in match.group(1).split() if not name.startswith("x-"))
+    missing = used - set(ALLOWED_CLASSES)
+    assert not missing, f"classes missing from ALLOWED_CLASSES: {sorted(missing)}"
