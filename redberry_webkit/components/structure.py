@@ -89,13 +89,13 @@ def banner(kind: BannerKind, message: str) -> Component:
     """A message box in one of the four tones."""
     if not isinstance(kind, BannerKind):
         raise TypeError(f"banner kind must be a BannerKind, got {type(kind).__name__}")
-    body = check_present("banner message", message)
+    body = check_text("banner message", message)
     return make("banner", Markup('<div class="banner {}">{}</div>').format(kind.value, body))
 
 
 def empty(s: str) -> Component:
     """The "no data" state."""
-    return make("empty", Markup('<p class="wk-empty">{}</p>').format(check_present("empty text", s)))
+    return make("empty", Markup('<p class="wk-empty">{}</p>').format(check_text("empty text", s)))
 
 
 def pre(s: str) -> Component:

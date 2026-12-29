@@ -17,12 +17,15 @@ from .base import (
     check_sequence,
     check_sort_key,
     check_text,
+    join,
     make,
     reject_parameters,
     rel_attr,
 )
 
 _SEAL: Final = object()
+
+_ACTION_KINDS: Final = frozenset({"button", "postbutton", "actionbutton", "link"})
 
 
 class Tone(StrEnum):
@@ -54,8 +57,8 @@ class Card:
 
     def __post_init__(self) -> None:
         """Check the label, the value and the optional tone."""
-        check_present("card label", self.label)
-        check_present("card value", self.value)
+        check_text("card label", self.label)
+        check_text("card value", self.value)
         if self.tone is not None and not isinstance(self.tone, Tone):
             raise TypeError(f"card tone must be a Tone, got {type(self.tone).__name__}")
 
@@ -152,6 +155,14 @@ class Cell:
         ).format(value, label, label)
         return Cell(_SEAL, "progress", (), html)
 
+    @staticmethod
+    def actions(*children: object) -> Cell:
+        """A cell of action buttons: only button, postbutton, actionbutton and link, at least one."""
+        body = join("cell actions", children, _ACTION_KINDS)
+        if not body:
+            raise ValueError("a actions cell needs at least one child")
+        return Cell(_SEAL, "actions", ("wk-actions",), body)
+
 
 def cards(*items: Card) -> Component:
     """A grid of stat cards; a card without a tone is untoned."""
@@ -221,7 +232,7 @@ def key_values(pairs: Sequence[tuple[str, str]]) -> Component:
         if len(pair) != 2:
             raise ValueError("key value pair must be a (label, value) tuple")
         label, value = pair
-        label_text = check_present("key value label", label)
+        label_text = check_text("key value label", label)
         value_text = check_present("key value value", value)
         parts.append(Markup("<dt>{}</dt><dd>{}</dd>").format(label_text, value_text))
     return make("keyvalues", Markup('<dl class="wk-kv">{}</dl>').format(Markup("".join(parts))))

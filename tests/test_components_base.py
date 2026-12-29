@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from markupsafe import Markup
 
-from redberry_webkit.components import Component, ui
+from redberry_webkit.components import BannerKind, Component, ui
 
 
 def test_component_cannot_be_built_outside_the_library() -> None:
@@ -58,3 +58,17 @@ def test_chart_height_bounds() -> None:
 def test_chart_rejects_nan() -> None:
     with pytest.raises(ValueError):
         ui.chart({"series": [{"data": [float("nan")]}]})
+
+
+def test_banner_message_must_not_be_blank() -> None:
+    with pytest.raises(ValueError):
+        ui.banner(BannerKind.OK, "  ")
+
+
+def test_empty_text_must_not_be_blank() -> None:
+    with pytest.raises(ValueError):
+        ui.empty(" ")
+
+
+def test_pre_accepts_an_empty_string() -> None:
+    assert str(ui.pre("").__html__()) == '<pre class="wk-pre">\n</pre>'

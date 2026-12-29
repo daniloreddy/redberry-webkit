@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+from .actions import (
+    ButtonVariant,
+    Segment,
+    action_button,
+    button,
+    post_button,
+    segments,
+    toolbar,
+)
 from .data import (
     Card,
     Cell,
@@ -32,14 +41,18 @@ from .structure import (
 )
 
 __all__ = [
+    "ButtonVariant",
     "Card",
     "Cell",
     "Column",
+    "Segment",
     "Sort",
     "StatusKind",
     "Tone",
+    "action_button",
     "banner",
     "bullet_list",
+    "button",
     "cards",
     "chart",
     "details",
@@ -49,11 +62,14 @@ __all__ = [
     "link",
     "muted",
     "panel",
+    "post_button",
     "pre",
     "section",
+    "segments",
     "status",
     "subsection",
     "table",
     "text",
     "title",
+    "toolbar",
 ]

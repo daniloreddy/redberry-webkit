@@ -1,4 +1,4 @@
-"""Golden files of the structure, chart and data components (COMPONENTS.md §Structure, §Charts, §Data)."""
+"""Golden files of the catalogue components (COMPONENTS.md §Structure, §Charts, §Data, §Actions)."""
 
 from __future__ import annotations
 
@@ -101,6 +101,55 @@ CASES: dict[str, Callable[[], Component]] = {
     "status-err": lambda: ui.status(ui.StatusKind.ERR, "Failed"),
     "status-err-detail": lambda: ui.status(ui.StatusKind.ERR, "Failed", 'boom <1> & "x"'),
     "keyvalues": lambda: ui.key_values([("Name", "Alpha <1>"), ("Count", "1.234"), ("Quote", '"q" & r')]),
+    "button-primary": lambda: ui.button('New "item"', "/ui/new"),
+    "button-secondary": lambda: ui.button("Back", "/ui/new", ui.ButtonVariant.SECONDARY),
+    "button-danger": lambda: ui.button("Remove", "/ui/new", ui.ButtonVariant.DANGER),
+    "button-small": lambda: ui.button("Open", "/ui/a", ui.ButtonVariant.SECONDARY, small=True),
+    "post-button": lambda: ui.post_button("Refresh <all>", "/ui/items/1/refresh"),
+    "post-button-confirm": lambda: ui.post_button(
+        "Delete", "/ui/items/1/delete", ui.ButtonVariant.DANGER, 'Really "delete"?'
+    ),
+    "post-button-hidden": lambda: ui.post_button(
+        "Move", "/ui/rules/move", ui.ButtonVariant.PRIMARY, None, {"id": "7", "direction": "up"}
+    ),
+    "post-button-small": lambda: ui.post_button(
+        "Delete", "/ui/a/1/delete", ui.ButtonVariant.DANGER, "Sure?", {"id": "7"}, small=True
+    ),
+    "segments": lambda: ui.segments(
+        "Period <days>",
+        [
+            ui.Segment("7g", "/ui/p?days=7"),
+            ui.Segment("30g", "/ui/p?days=30&x=1", active=True),
+            ui.Segment("90g", "/ui/p?days=90"),
+        ],
+    ),
+    "action-button": lambda: ui.action_button(
+        "Send test", "/ui/notify-test", "out", ui.ButtonVariant.SECONDARY, 'Send "now"?'
+    ),
+    "action-button-plain": lambda: ui.action_button("Send test", "/ui/notify-test", "out", ui.ButtonVariant.PRIMARY),
+    "toolbar": lambda: ui.toolbar(
+        ui.button("New", "/ui/new"),
+        ui.post_button("Refresh", "/ui/refresh", ui.ButtonVariant.SECONDARY),
+        ui.link("Help", "/ui/help"),
+    ),
+    "table-actions": lambda: ui.table(
+        [ui.Column.left("Name"), ui.Column.left("Actions")],
+        [
+            [
+                ui.Cell.text("Alpha"),
+                ui.Cell.actions(
+                    ui.button("Edit <1>", "/ui/a/1", ui.ButtonVariant.SECONDARY),
+                    ui.post_button(
+                        "Delete",
+                        "/ui/a/1/delete",
+                        ui.ButtonVariant.DANGER,
+                        'Really "delete"?',
+                        {"id": "7"},
+                    ),
+                ),
+            ]
+        ],
+    ),
     "chart": lambda: ui.chart({"title": {"text": 'A "b" <c>'}, "series": [{"type": "bar", "data": [1, 2]}]}),
     "chart-height": lambda: ui.chart({"series": [{"type": "line", "data": [3]}]}, 200),
 }

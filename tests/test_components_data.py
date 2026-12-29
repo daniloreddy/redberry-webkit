@@ -156,3 +156,16 @@ def test_key_values_pairs_must_be_pairs() -> None:
         ui.key_values(cast("Sequence[tuple[str, str]]", [("a", "1"), "b"]))
     with pytest.raises(ValueError):
         ui.key_values(cast("Sequence[tuple[str, str]]", [("a", "1"), ("b",)]))
+
+
+def test_card_label_and_value_must_not_be_blank() -> None:
+    with pytest.raises(ValueError):
+        ui.Card(" ", "1")
+    with pytest.raises(ValueError):
+        ui.Card("A", "  ")
+
+
+def test_key_values_label_must_not_be_blank_but_value_may_be_empty() -> None:
+    with pytest.raises(ValueError):
+        ui.key_values([(" ", "1")])
+    assert "<dd></dd>" in str(ui.key_values([("Name", "")]).__html__())
