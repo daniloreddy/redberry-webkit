@@ -160,7 +160,7 @@ class Cell:
         """A cell of action buttons: only button, postbutton, actionbutton and link, at least one."""
         body = join("cell actions", children, _ACTION_KINDS)
         if not body:
-            raise ValueError("a actions cell needs at least one child")
+            raise ValueError("an actions cell needs at least one child")
         return Cell(_SEAL, "actions", ("wk-actions",), body)
 
 

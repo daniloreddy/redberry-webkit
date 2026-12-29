@@ -1,4 +1,4 @@
-"""Golden files of the catalogue components (COMPONENTS.md §Structure, §Charts, §Data, §Actions)."""
+"""Golden files of the catalogue components (COMPONENTS.md §Structure, §Charts, §Data, §Actions, §Forms)."""
 
 from __future__ import annotations
 
@@ -149,6 +149,55 @@ CASES: dict[str, Callable[[], Component]] = {
                 ),
             ]
         ],
+    ),
+    "form": lambda: ui.form(
+        "/ui/items",
+        [
+            ui.FormField.text("name", "Name", value='A "b" & c', help="Shown <everywhere>", required=True),
+            ui.FormField.number("qty", "Quantity", value="3"),
+            ui.FormField.password("pw", "Password"),
+            ui.FormField.checkbox("active", "Active", checked=True),
+            ui.FormField.select("kind", "Kind", [("a", "Alpha"), ("b", "Beta <2>")], value="b"),
+            ui.FormField.textarea("note", "Note", value="line1 <x>"),
+        ],
+        "Save",
+    ),
+    "form-errors": lambda: ui.form(
+        "/ui/items",
+        [
+            ui.FormField.text("name", "Name", required=True),
+            ui.FormField.number("qty", "Quantity", value="x"),
+        ],
+        "Save",
+        ui.FormErrors(fields={"name": "Required <field>"}, general='Check "the form"'),
+    ),
+    "form-fields": lambda: ui.form(
+        "/ui/upload",
+        [
+            ui.FormField.date("since", "Since", value="2026-01-31"),
+            ui.FormField.search("q", "Search", value="T"),
+            ui.FormField.hidden("back", 'a=1&b="2"'),
+            ui.FormField.file("doc", "Document", accept=".xls,.csv", required=True),
+        ],
+        "Send",
+    ),
+    "form-dependent": lambda: ui.form(
+        "/ui/notify",
+        [
+            ui.FormField.select("channel", "Channel", [("email", "Email"), ("sms", "SMS")], value="sms"),
+            ui.FormField.text("address", "Address <to>", show_when=("channel", "email")),
+        ],
+        "Save",
+    ),
+    "form-into": lambda: ui.form_into(
+        "out",
+        "Working…",
+        "/ui/convert",
+        [
+            ui.FormField.file("doc", "Document", accept=".pdf", required=True),
+            ui.FormField.select("lang", "Language", [("it", "Italiano"), ("en", "English")]),
+        ],
+        "Convert",
     ),
     "chart": lambda: ui.chart({"title": {"text": 'A "b" <c>'}, "series": [{"type": "bar", "data": [1, 2]}]}),
     "chart-height": lambda: ui.chart({"series": [{"type": "line", "data": [3]}]}, 200),

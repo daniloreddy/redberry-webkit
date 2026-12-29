@@ -4,6 +4,7 @@ from . import ui
 from .actions import ButtonVariant, Segment
 from .base import Component
 from .data import Card, Cell, Column, Sort, StatusKind, Tone
+from .forms import FormErrors, FormField
 from .structure import BannerKind
 
 __all__ = [
@@ -14,6 +15,8 @@ __all__ = [
     "Card",
     "Cell",
     "Column",
+    "FormErrors",
+    "FormField",
     "Segment",
     "Sort",
     "StatusKind",

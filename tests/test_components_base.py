@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 from markupsafe import Markup
 
@@ -72,3 +74,28 @@ def test_empty_text_must_not_be_blank() -> None:
 
 def test_pre_accepts_an_empty_string() -> None:
     assert str(ui.pre("").__html__()) == '<pre class="wk-pre">\n</pre>'
+
+
+@pytest.mark.parametrize(
+    ("case", "build"),
+    [
+        ("text", lambda: ui.text(Markup("<b>x</b>"))),
+        ("title", lambda: ui.title(Markup("<b>x</b>"))),
+        ("pre", lambda: ui.pre(Markup("<b>x</b>"))),
+        ("section title", lambda: ui.section(Markup("<b>x</b>"))),
+        ("banner", lambda: ui.banner(BannerKind.OK, Markup("<b>x</b>"))),
+        ("bullet_list item", lambda: ui.bullet_list([Markup("<b>x</b>")])),
+        ("link text", lambda: ui.link(Markup("<b>x</b>"), "/ui/a")),
+        ("link href", lambda: ui.link("x", Markup("/x"))),
+        ("card value", lambda: ui.Card("L", Markup("<b>x</b>"))),
+        ("cell text", lambda: ui.Cell.text(Markup("<b>x</b>"))),
+        ("column label", lambda: ui.Column.left(Markup("<b>x</b>"))),
+        ("key_values value", lambda: ui.key_values([("L", Markup("<b>x</b>"))])),
+        ("button label", lambda: ui.button(Markup("<b>x</b>"), "/ui/a")),
+        ("post_button hidden value", lambda: ui.post_button("L", "/ui/a", hidden={"k": Markup("<b>x</b>")})),
+        ("segment label", lambda: ui.Segment(Markup("<b>x</b>"), "/ui/a")),
+    ],
+)
+def test_markup_is_refused_everywhere(case: str, build: Callable[[], object]) -> None:
+    with pytest.raises(TypeError, match="not HTML markup"):
+        build()

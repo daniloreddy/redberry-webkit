@@ -63,6 +63,8 @@ def check_present(what: str, value: object) -> str:
         raise ValueError(f"{what} is required")
     if not isinstance(value, str):
         raise TypeError(f"{what} must be a string, got {type(value).__name__}")
+    if hasattr(value, "__html__"):
+        raise TypeError(f"{what} must be a plain string, not HTML markup")
     return value
 
 
