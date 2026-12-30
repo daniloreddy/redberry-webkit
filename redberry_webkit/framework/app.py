@@ -23,6 +23,7 @@ from .app_css import validate_app_css
 from .custom import CustomComponent, load_custom
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
 from .pages import UI_PREFIX, Page, PageHandler, PageRequest, PageResponse
+from .source_check import source_violations
 
 if TYPE_CHECKING:
     from zoneinfo import ZoneInfo
@@ -178,11 +179,16 @@ class RunningApp:
 def build(app: WebkitApp) -> RunningApp:
     """Validate the declaration, wire the engine, register the pages' routes and set the nav.
 
-    Every validation that does not need the `WebApp` (identity, config keys, `static/`, `app.css`,
-    custom components) runs before the engine is created, so a refusal opens no port. The nav is the
-    pages in declaration order, then `Impostazioni` at `/ui/config`.
+    The app's Python source is checked first: an import that goes around the framework (`source_check`)
+    refuses the start with every violation, one per line. Every other validation that does not need
+    the `WebApp` (identity, config keys, `static/`, `app.css`, custom components) runs before the
+    engine is created, so a refusal opens no port. The nav is the pages in declaration order, then
+    `Impostazioni` at `/ui/config`.
     """
     info = app.info()
+    violations = source_violations(info.project_root)
+    if violations:
+        raise ValueError("\n".join(violations))
     keys = resolve_keys(app.config())
     custom = list(app.custom())
     static_dir = info.project_root / "static"
