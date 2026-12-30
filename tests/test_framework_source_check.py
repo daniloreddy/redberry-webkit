@@ -148,6 +148,7 @@ def test_private_module_path_is_refused(tmp_path: Path) -> None:
         ),
         ("import redberry_webkit.framework.app", "import of redberry_webkit.framework.app is not allowed"),
         ("from redberry_webkit.framework import pages", "import of redberry_webkit.framework.pages is not allowed"),
+        ("from redberry_webkit.framework import api", "import of redberry_webkit.framework.api is not allowed"),
         ("from redberry_webkit.framework import audit", "import of redberry_webkit.framework.audit is not allowed"),
         ("import fastapi", "import of fastapi is not allowed"),
         ("import fastapi as f", "import of fastapi is not allowed"),

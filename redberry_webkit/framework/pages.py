@@ -34,6 +34,10 @@ _HX_QUOTE_SAFE: Final = ":/%#?=@[]!$&'()*+,;"
 
 _SEAL: Final = object()
 
+_API_CLOSED: Final = (
+    "API_TOKENS non configurato: API chiuse, ogni richiesta riceve 503. Imposta almeno un token in Impostazioni."
+)
+
 _RE_HEADER_NAME: Final = re.compile(r"[A-Za-z0-9-]+")
 
 
@@ -184,11 +188,12 @@ class PageRequest:
     sub route of the owning page.
     """
 
-    def __init__(self, request: Request, page: Page, web: WebApp) -> None:
+    def __init__(self, request: Request, page: Page, web: WebApp, *, api_declared: bool = False) -> None:
         """Build a request; library-internal, the framework calls a handler with it."""
         self._request = request
         self._page = page
         self._web = web
+        self._api_declared = api_declared
 
     @property
     def config(self) -> ConfigManager:
@@ -239,9 +244,14 @@ class PageRequest:
         """Render the components inside the standard chrome of the owning page.
 
         When `error` is set, an error banner comes first; it must be a fixed string, never text
-        taken from the request.
+        taken from the request. On the home page of an app with an API and no token, a warning
+        that the API is closed comes before everything.
         """
-        parts: list[object] = [ui.banner(BannerKind.ERR, error)] if error is not None else []
+        parts: list[object] = []
+        if self._api_declared and self._page.path == "/" and not self._web._api_tokens():
+            parts.append(ui.banner(BannerKind.WARN, _API_CLOSED))
+        if error is not None:
+            parts.append(ui.banner(BannerKind.ERR, error))
         parts.extend(components)
         body = join("render components", parts)
         html = self._web.layout.render_page(self._page.title, self._page.title, body)

@@ -8,10 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from fastapi import Request, Response
+from fastapi import APIRouter, Request, Response
+from starlette.middleware import Middleware
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
+from ..body_limit import DEFAULT_MAX_BODY_BYTES
 from ..bootstrap import AppSpec, WebApp
 from ..bootstrap import run as _bootstrap_run
 from ..components.base import check_text
@@ -19,6 +21,7 @@ from ..config import ConfigManager
 from ..metrics import MetricsStore
 from ..web import NavItem
 from ..web import icon as _icon
+from .api import ApiGuard, ApiInfo
 from .app_css import validate_app_css
 from .custom import CustomComponent, load_custom
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
@@ -35,7 +38,7 @@ _SETTINGS_LABEL: Final = "Impostazioni"
 
 
 class WebkitApp(ABC):
-    """What an app declares: its identity (`info`), its config keys (`config`) and its pages (`register`)."""
+    """What an app declares: identity (`info`), config keys (`config`), JSON API (`api`) and pages (`register`)."""
 
     @abstractmethod
     def info(self) -> AppInfo:
@@ -48,6 +51,10 @@ class WebkitApp(ABC):
     def config(self) -> Sequence[ConfigKey]:
         """The config keys the app declares; empty by default."""
         return ()
+
+    def api(self) -> ApiInfo | None:
+        """The JSON API the app declares; None (no API) by default."""
+        return None
 
     def custom(self) -> Sequence[CustomComponent]:
         """The custom components the app declares; empty by default.
@@ -66,11 +73,13 @@ class AppContext:
     never exposes the `WebApp` or the FastAPI app.
     """
 
-    def __init__(self, web: WebApp, app_name: str) -> None:
+    def __init__(self, web: WebApp, app_name: str, api: ApiInfo | None = None) -> None:
         """Build a context; library-internal, `build()` creates it and closes it after `register`."""
         self._web = web
         self._app_name = app_name
         self._pages: list[Page] = []
+        self._api = api
+        self._api_registered = False
         self._open = True
 
     @property
@@ -112,6 +121,17 @@ class AppContext:
         page = Page(self, path, title, icon, handler)
         self._pages.append(page)
         return page
+
+    def api(self, router: APIRouter) -> None:
+        """Serve the routes of `router` under the declared API prefix, behind metrics, rate limit and token.
+
+        Raises RuntimeError when the app declares no API (`WebkitApp.api()` returns None).
+        """
+        self._require_open()
+        if self._api is None:
+            raise RuntimeError("no API declared: WebkitApp.api() returns None, declare an ApiInfo first")
+        self._web.app.include_router(router, prefix=self._api.prefix)
+        self._api_registered = True
 
     def background(self, factory: Callable[[], Coroutine[Any, Any, None]]) -> None:
         """Run `factory()` as a task for the app's lifetime (started at startup, cancelled at shutdown)."""
@@ -189,7 +209,12 @@ def build(app: WebkitApp) -> RunningApp:
     violations = source_violations(info.project_root)
     if violations:
         raise ValueError("\n".join(violations))
-    keys = resolve_keys(app.config())
+    api = app.api()
+    keys = resolve_keys(
+        app.config(),
+        api_rate_limit=api.rate_limit if api else None,
+        api_scope=f"{api.prefix}/*" if api else "",
+    )
     custom = list(app.custom())
     static_dir = info.project_root / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
@@ -208,14 +233,22 @@ def build(app: WebkitApp) -> RunningApp:
         config_defaults=defaults(keys),
         secret_keys=secret_keys(keys),
         extra_head=head,
+        max_body_bytes=api.max_body_bytes if api else DEFAULT_MAX_BODY_BYTES,
     )
     web = WebApp(spec)
-    ctx = AppContext(web, info.name)
+    ctx = AppContext(web, info.name, api)
     app.register(ctx)
     ctx._close()
+    if api is not None:
+        if not ctx._api_registered:
+            raise ValueError("an API is declared but no router is registered: call ctx.api(router) in register")
+        # Appended = innermost: the security headers and the body cap still apply around it.
+        web.app.user_middleware.append(Middleware(ApiGuard, web=web, prefix=api.prefix))
     routes = _resolve_routes(ctx._pages)
     for route in routes:
-        web.app.router.routes.append(Route(route.path, endpoint=_make_endpoint(route, web), methods=[route.method]))
+        web.app.router.routes.append(
+            Route(route.path, endpoint=_make_endpoint(route, web, api is not None), methods=[route.method])
+        )
     web.layout.nav_items = [NavItem(page.title, page.href, _icon(page.icon)) for page in ctx._pages]
     web.layout.nav_items.append(NavItem(_SETTINGS_LABEL, _CONFIG_ROUTE, _icon("sliders")))
     web.layout.footer_right = info.footer_right
@@ -231,13 +264,15 @@ def run(running: RunningApp, import_string: str) -> None:
     _bootstrap_run(import_string, running._web)
 
 
-def _make_endpoint(route: _ResolvedRoute, web: WebApp) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+def _make_endpoint(
+    route: _ResolvedRoute, web: WebApp, api_declared: bool
+) -> Callable[[Request], Coroutine[Any, Any, Response]]:
     """Build the Starlette endpoint of a route: call the handler, refuse anything but a PageResponse."""
     page = route.page
     handler = route.handler
 
     async def endpoint(request: Request) -> Response:
-        result = await handler(PageRequest(request, page, web))
+        result = await handler(PageRequest(request, page, web, api_declared=api_declared))
         if not isinstance(result, PageResponse):
             raise TypeError(f"page handler must return a PageResponse, got {type(result).__name__}")
         return result.response

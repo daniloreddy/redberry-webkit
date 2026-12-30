@@ -1,4 +1,4 @@
-"""The framework layer: what an app declares (`WebkitApp`, `AppInfo`, `ConfigKey`) and how it runs (`build`, `run`)."""
+"""The framework layer: what an app declares (`WebkitApp`, `AppInfo`, `ApiInfo`, `ConfigKey`) and `build`/`run`."""
 
 from ..components import (
     ALLOWED_CLASSES,
@@ -17,6 +17,7 @@ from ..components import (
     Tone,
     ui,
 )
+from .api import ApiInfo
 from .app import AppContext, RunningApp, WebkitApp, build, run
 from .app_css import validate_app_css
 from .audit import ui_violations
@@ -26,6 +27,7 @@ from .pages import FormValues, Page, PageHandler, PageRequest, PageResponse, Upl
 
 __all__ = [
     "ALLOWED_CLASSES",
+    "ApiInfo",
     "AppContext",
     "AppInfo",
     "BannerKind",
