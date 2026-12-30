@@ -25,6 +25,7 @@ from .api import ApiGuard, ApiInfo
 from .app_css import validate_app_css
 from .custom import CustomComponent, load_custom
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
+from .mcp_info import McpInfo
 from .pages import UI_PREFIX, Page, PageHandler, PageRequest, PageResponse
 from .source_check import source_violations
 
@@ -38,7 +39,7 @@ _SETTINGS_LABEL: Final = "Impostazioni"
 
 
 class WebkitApp(ABC):
-    """What an app declares: identity (`info`), config keys (`config`), JSON API (`api`) and pages (`register`)."""
+    """What an app declares: `info`, `config` keys, JSON `api`, `mcp` endpoint and pages (`register`)."""
 
     @abstractmethod
     def info(self) -> AppInfo:
@@ -54,6 +55,10 @@ class WebkitApp(ABC):
 
     def api(self) -> ApiInfo | None:
         """The JSON API the app declares; None (no API) by default."""
+        return None
+
+    def mcp(self) -> McpInfo | None:
+        """The MCP endpoint the app declares, served at `/mcp`; None (no MCP) by default."""
         return None
 
     def custom(self) -> Sequence[CustomComponent]:
@@ -210,10 +215,12 @@ def build(app: WebkitApp) -> RunningApp:
     if violations:
         raise ValueError("\n".join(violations))
     api = app.api()
+    mcp = app.mcp()
     keys = resolve_keys(
         app.config(),
         api_rate_limit=api.rate_limit if api else None,
         api_scope=f"{api.prefix}/*" if api else "",
+        mcp=mcp is not None,
     )
     custom = list(app.custom())
     static_dir = info.project_root / "static"
@@ -249,6 +256,12 @@ def build(app: WebkitApp) -> RunningApp:
         web.app.router.routes.append(
             Route(route.path, endpoint=_make_endpoint(route, web, api is not None), methods=[route.method])
         )
+    if mcp is not None:
+        # Imported here: the extra is optional, and `resolve_keys` has already checked it is installed.
+        from ..mcp import mount_mcp
+
+        # After `register`: the MCP lifespan wraps the app's final one.
+        mount_mcp(web, mcp.build_server, max_request_body_size=mcp.max_request_body_size)
     web.layout.nav_items = [NavItem(page.title, page.href, _icon(page.icon)) for page in ctx._pages]
     web.layout.nav_items.append(NavItem(_SETTINGS_LABEL, _CONFIG_ROUTE, _icon("sliders")))
     web.layout.footer_right = info.footer_right

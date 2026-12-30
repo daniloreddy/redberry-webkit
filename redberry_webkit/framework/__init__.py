@@ -1,4 +1,4 @@
-"""The framework layer: what an app declares (`WebkitApp`, `AppInfo`, `ApiInfo`, `ConfigKey`) and `build`/`run`."""
+"""The framework layer: what an app declares (`WebkitApp`, `AppInfo`, `ApiInfo`, `McpInfo`...) and `build`/`run`."""
 
 from ..components import (
     ALLOWED_CLASSES,
@@ -23,6 +23,7 @@ from .app_css import validate_app_css
 from .audit import ui_violations
 from .custom import CustomComponent
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
+from .mcp_info import McpInfo
 from .pages import FormValues, Page, PageHandler, PageRequest, PageResponse, Upload
 
 __all__ = [
@@ -41,6 +42,7 @@ __all__ = [
     "FormErrors",
     "FormField",
     "FormValues",
+    "McpInfo",
     "Page",
     "PageHandler",
     "PageRequest",

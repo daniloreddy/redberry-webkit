@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from redberry_webkit.components.base import check_present, check_text
+from redberry_webkit.framework.mcp_info import require_mcp
 from redberry_webkit.web import ConfigField, FieldType, api_tokens_field, metrics_retention_field
 
 _SLUG_RE = re.compile(r"[a-z][a-z0-9_]*")
@@ -125,10 +126,9 @@ def resolve_keys(
     """The app's keys plus the framework's; refuses duplicates and boot/framework-reserved keys, naming the key.
 
     `api_rate_limit` adds `API_TOKENS` and `RATE_LIMIT` (that value as the `RATE_LIMIT` default);
-    `api_scope` names the protected routes in the `API_TOKENS` help. `mcp` is accepted for the MCP
-    endpoint (step 13) and ignored here.
+    `api_scope` names the protected routes in the `API_TOKENS` help. `mcp` adds `MCP_AUTH_TOKENS`,
+    `MCP_RATE_LIMIT` and `MCP_MAX_CONCURRENT`; it needs the `mcp` extra.
     """
-    del mcp  # accepted for the MCP endpoint (step 13), not used yet
     seen: set[str] = set()
     for k in app_keys:
         if k.key in _BOOT_KEYS:
@@ -147,7 +147,20 @@ def resolve_keys(
         keys.append(
             ConfigKey.text("RATE_LIMIT", "Rate limit API", default=api_rate_limit, help="Per IP, es. 60/minute")
         )
+    if mcp:
+        keys.extend(_mcp_keys())
     return keys
+
+
+def _mcp_keys() -> list[ConfigKey]:
+    """The MCP guard keys, described by `redberry_webkit.mcp`; imported only when MCP is declared."""
+    require_mcp()
+    from redberry_webkit.mcp import MCP_CONFIG_DEFAULTS, MCP_CONFIG_FIELDS
+
+    return [
+        ConfigKey(f.key, MCP_CONFIG_DEFAULTS[f.key], f.label, f.help, f.type, f.password, True)
+        for f in MCP_CONFIG_FIELDS
+    ]
 
 
 def defaults(keys: Sequence[ConfigKey]) -> dict[str, str]:
