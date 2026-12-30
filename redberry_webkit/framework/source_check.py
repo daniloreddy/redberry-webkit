@@ -33,7 +33,7 @@ _FORBIDDEN_PACKAGES: Final = frozenset({_FASTAPI, _WEBKIT})
 
 #: The module files of `redberry_webkit.framework`: the app may only import the package re-exports.
 _FRAMEWORK_MODULES: Final = frozenset(
-    {"api", "app", "app_css", "audit", "custom", "declarations", "mcp_info", "pages", "source_check"}
+    {"api", "app", "app_css", "audit", "custom", "declarations", "mcp_info", "pages", "password", "source_check"}
 )
 
 #: The only names `fastapi.responses` may contribute, for the declared JSON API.

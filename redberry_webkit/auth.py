@@ -74,7 +74,7 @@ class AuthManager:
                 "ui_storage_secret": secrets.token_hex(16),
             }
             self._save(data)
-            logger.warning("no password configured yet; run scripts/set_password.py before logging in")
+            logger.warning('no password configured yet; run "python -m app set-password" before logging in')
             return data
         loaded: dict[str, Any] = json.loads(raw)
         if "ui_storage_secret" not in loaded:

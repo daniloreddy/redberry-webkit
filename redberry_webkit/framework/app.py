@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass
@@ -27,6 +28,8 @@ from .custom import CustomComponent, load_custom
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
 from .mcp_info import McpInfo
 from .pages import UI_PREFIX, Page, PageHandler, PageRequest, PageResponse
+from .password import COMMAND as _PASSWORD_COMMAND
+from .password import set_password_command
 from .source_check import source_violations
 
 if TYPE_CHECKING:
@@ -273,7 +276,13 @@ def run(running: RunningApp, import_string: str) -> None:
     """Serve `running` with uvicorn (`--host`, `--port`, `--dev`, `--env-file`).
 
     `import_string` names the ASGI app to serve, e.g. `"app.main:asgi"` where `asgi = running.asgi`.
+
+    When the first argument is `set-password` (`python -m app set-password [--env-file PATH]`) the dashboard
+    password is set instead and no server is started.
     """
+    if sys.argv[1:2] == [_PASSWORD_COMMAND]:
+        set_password_command(running._web.auth, sys.argv[2:])
+        return
     _bootstrap_run(import_string, running._web)
 
 

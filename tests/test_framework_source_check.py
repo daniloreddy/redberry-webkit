@@ -154,6 +154,10 @@ def test_private_module_path_is_refused(tmp_path: Path) -> None:
             "from redberry_webkit.framework import mcp_info",
             "import of redberry_webkit.framework.mcp_info is not allowed",
         ),
+        (
+            "from redberry_webkit.framework import password",
+            "import of redberry_webkit.framework.password is not allowed",
+        ),
         ("import fastapi", "import of fastapi is not allowed"),
         ("import fastapi as f", "import of fastapi is not allowed"),
         ("import redberry_webkit", "import of redberry_webkit is not allowed"),
