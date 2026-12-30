@@ -368,6 +368,7 @@ ui.search_form("/ui/items", [FormField.search("q", "Search")], "Search", results
 `ui.pager(pager: Pager)` with `Pager(page: int, page_size: int, total: int, page_sizes: Sequence[int], base_href: str)`
 
 First/previous/next/last links, the count and the page-size choice; links add `page` and `per_page` to `base_href`.
+With more than one page, an unavailable first/previous/next/last item is shown disabled.
 `page` is clamped, so pass the user input; `pager.offset`, `pages`, `first`, `last` are properties. Refused:
 `page_size < 1`, negative `total`, empty `page_sizes`, a `base_href` that carries `page` or `per_page`.
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.22.1
+
+- **Pager:** on the first and last page `ui.pager` shows the unavailable first/previous/next/last items as
+  disabled instead of dropping them, as Java, Go and the contract do.
+
 ## v0.22.0
 
 - **Declared-pages framework.** New `redberry_webkit.framework` (extra `[app]`), the same model as

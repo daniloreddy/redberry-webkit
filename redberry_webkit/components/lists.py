@@ -129,23 +129,27 @@ def pager(pager: Pager) -> Component:
 
 
 def _pager_nav(pager: Pager, pages: int) -> Markup:
-    """The navigation span (absent with a single page): first/prev links, the current page, next/last links."""
+    """The navigation span (absent with one page): first/prev, current page, next/last; unavailable ones disabled."""
     page = pager.page
     if pages <= 1:
         return Markup("")
-    links: list[Markup] = []
-    if page > 1:
-        links.append(_pager_link("first", _pager_href(pager, 1, pager.page_size), "«"))
-        links.append(_pager_link("prev", _pager_href(pager, page - 1, pager.page_size), "‹"))
-    links.append(Markup('<span class="wk-muted">Pagina {} di {}</span>').format(page, pages))
-    if page < pages:
-        links.append(_pager_link("next", _pager_href(pager, page + 1, pager.page_size), "›"))
-        links.append(_pager_link("last", _pager_href(pager, pages, pager.page_size), "»"))
-    return Markup('<span class="wk-pager-nav">{}</span>').format(Markup("".join(links)))
+    size = pager.page_size
+    at_start = page <= 1
+    at_end = page >= pages
+    items = [
+        _pager_item("first", None if at_start else _pager_href(pager, 1, size), "«"),
+        _pager_item("prev", None if at_start else _pager_href(pager, page - 1, size), "‹"),
+        Markup('<span class="wk-muted">Pagina {} di {}</span>').format(page, pages),
+        _pager_item("next", None if at_end else _pager_href(pager, page + 1, size), "›"),
+        _pager_item("last", None if at_end else _pager_href(pager, pages, size), "»"),
+    ]
+    return Markup('<span class="wk-pager-nav">{}</span>').format(Markup("".join(items)))
 
 
-def _pager_link(rel: str, href: str, glyph: str) -> Markup:
-    """One navigation link: a secondary button carrying the `rel` of the step it moves to."""
+def _pager_item(rel: str, href: str | None, glyph: str) -> Markup:
+    """One navigation item: a link with the `rel` of its step, or a disabled span when `href` is None."""
+    if href is None:
+        return Markup('<span class="wk-btn wk-btn-secondary" aria-disabled="true">{}</span>').format(glyph)
     return Markup('<a class="wk-btn wk-btn-secondary" rel="{}" href="{}">{}</a>').format(rel, href, glyph)
 
 
