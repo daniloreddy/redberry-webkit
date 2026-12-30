@@ -1,0 +1,7 @@
+:root {
+    --primary: #0f766e;
+}
+
+:root[data-theme="dark"] {
+    --primary: #2dd4bf;
+}
