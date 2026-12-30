@@ -1,5 +1,54 @@
 # Changelog
 
+## v0.22.0
+
+- **Declared-pages framework.** New `redberry_webkit.framework` (extra `[app]`), the same model as
+  `redberry-webkit-j`: an app subclasses `WebkitApp` and declares `AppInfo`, `ConfigKey`s, pages
+  (`ctx.page(...)`), JSON API (`ApiInfo` + `ctx.api(router)`), MCP (`McpInfo`) and lifecycle hooks, then
+  `build`/`run`. Startup refuses imports that go around it, a `static/app.css` that does more than redefine
+  `--*` variables, and invalid declarations.
+- **Component catalogue.** New `redberry_webkit.components` (`ui`): sealed, escaped components with the same HTML
+  as Java, documented in `redberry_webkit/COMPONENTS.md`. `CustomComponent` covers, with a written reason, what the
+  catalogue does not; `ui_violations` audits a page in tests. `tools/check_catalogue.py` compares the goldens with
+  `redberry-webkit-j`.
+- **`python -m app set-password`** (`redberry_webkit/framework/password.py`): sets the dashboard password, replacing
+  each project's `scripts/set_password.py`.
+- **Shared CSS/JS** for the components: confirm, dependent fields, live areas, charts (`app.js` loads ECharts only
+  where there is one), double-submit guard. No inline style left in the chrome.
+- **Expired session on an htmx request** answers 200 with `HX-Redirect: /login` instead of the 302.
+- **Example app** in `_examples/basic`.
+
+### Breaking
+
+- The legacy NiceGUI module `redberry_webkit.ui`, the `nicegui` extra and its tests are removed.
+- `create_app(AppSpec)` is internal, like `redberry_webkit.bootstrap` and `redberry_webkit.web`: apps import only
+  `redberry_webkit.framework`. No raw HTML, free routes or own CSS rules.
+
+### Upgrading to 0.22.0
+
+An app moves only when its owner chooses to; until then it stays on its old pin. The code lives in `app/`
+(`app/main.py` declares, `app/__main__.py` runs), as in `_examples/basic`.
+
+| Before | Now |
+|---|---|
+| `AppSpec(name, slug, project_root)`, footer text, language | `AppInfo(name, slug, project_root, footer_right, lang)` |
+| `nav_items` | `ctx.page(path, title, icon, handler)`; `Impostazioni` is added by itself |
+| `config_fields`, `config_defaults`, `secret_keys` | `WebkitApp.config()` returning `ConfigKey.text/number/bool/textarea/select/secret/hidden` |
+| `API_TOKENS`, `RATE_LIMIT`, `MCP_*`, `METRICS_RETENTION_DAYS` in the app | remove: the framework adds them (declaring one is refused) |
+| `validate_config` | no equivalent: use typed keys and check values where they are read |
+| `extra_head`, own CSS | `static/app.css` with variables only; `CustomComponent` |
+| `routers` with UI pages | `ctx.page(...)` and its `.get`/`.post` routes |
+| `routers` with a JSON API, `verify_api_token`, `limiter.limit`, manual metrics | `ApiInfo(prefix, rate_limit)` + `ctx.api(router)`: all automatic, one prefix |
+| `max_body_bytes` | `ApiInfo(max_body_bytes=...)`, an int; without an API the default 4 MiB applies |
+| templates and `Markup` pages, `layout.render_page` | `req.render(...)` / `req.fragment(...)` with `ui` components |
+| `RedirectResponse`, `status_badge`, `open_api_banner` | `req.redirect`, `ui.status`/`Cell.status`; the banner is shown on the home page by itself |
+| `add_startup`, `add_background`, `add_shutdown` | `ctx.on_startup`, `ctx.background`, `ctx.on_shutdown` |
+| `mount_mcp(web, build_server)` | `WebkitApp.mcp()` returning `McpInfo(build_server)` |
+| `create_app(spec)` + `run(import_string, web)` | `running = build(App())`, `asgi = running.asgi`, `run(running, "app.main:asgi")` |
+| `scripts/set_password.py` (delete it) | `python -m app set-password`, then restart a running app |
+
+Tests use `running.asgi`, `running.session_cookie()`, `running.page_hrefs()` and `ui_violations`.
+
 ## v0.21.0
 
 - **Every request body is capped.** New `AppSpec.max_body_bytes` (default 4 MiB, or a callable read on every request

@@ -1,60 +1,114 @@
 # redberry-webkit
 
-Shared, project-agnostic modules for FastAPI applications: same
-code, same behavior, imported once instead of rewritten project by project.
+Shared, project-agnostic framework for FastAPI dashboard apps. An app declares its name, config keys, pages, JSON API
+and MCP endpoint; pages are composed only from the [component catalogue](redberry_webkit/COMPONENTS.md). The
+framework refuses raw HTML, free routes and own CSS rules at startup. The same model as `redberry-webkit-j`.
 
-## Modules
+## Minimal app
+
+`app/__init__.py` is empty. `app/main.py`:
+
+```python
+from pathlib import Path
+
+from redberry_webkit.framework import AppContext, AppInfo, ConfigKey, PageRequest, PageResponse, WebkitApp, build, ui
+
+
+async def home(req: PageRequest) -> PageResponse:
+    return req.render(ui.title("Home"), ui.text(req.config.get("GREETING", "")))
+
+
+class HelloApp(WebkitApp):
+    def info(self) -> AppInfo:
+        return AppInfo("Hello", "hello", Path(__file__).resolve().parent.parent)
+
+    def config(self) -> list[ConfigKey]:
+        return [ConfigKey.text("GREETING", "Messaggio", default="Ciao.")]
+
+    def register(self, ctx: AppContext) -> None:
+        ctx.page("/", "Home", "home", home)
+
+
+running = build(HelloApp())
+asgi = running.asgi
+```
+
+`app/__main__.py`:
+
+```python
+from redberry_webkit.framework import run
+
+from .main import running
+
+run(running, "app.main:asgi")
+```
+
+Then `python -m app set-password` once, and `python -m app` (`--host`, `--port`, `--dev`, `--env-file`).
+
+## What the framework provides
+
+| Area | What the app gets |
+|---|---|
+| Login | password login, JWT session cookie, brute-force block, `set-password` command |
+| Chrome | header, menu from the declared pages, footer, light/dark theme, served `htmx` and ECharts |
+| Pages | `ctx.page(...)` with POST, detail and fragment routes, all behind the login; `ui` components only |
+| Settings | `/ui/config` page from the declared `ConfigKey`s, saved to `.env`, hot-reloaded |
+| JSON API | `ApiInfo` + `ctx.api(router)`: metrics, per-IP rate limit, Bearer token, closed without tokens |
+| MCP | `McpInfo`: `/mcp` behind its own tokens, rate limit and concurrency cap |
+| Security | escaped output, same-origin check, security headers, body cap, redacted logs |
+| Operations | `/health`, rotating logs and `metrics.db` retention in `data/`, lifecycle hooks, background loops |
+| Guards | startup checks of imports, `static/app.css` (variables only) and custom components; `ui_violations` for tests |
+
+`bootstrap` and `web` are the internal engine: apps import only `redberry_webkit.framework`. The other modules stay
+usable on their own:
 
 | Module | What it does |
 |---|---|
-| `env_resolver` | `resolve_env_path()` — precedence `--env-file` (CLI) > `ENV_FILE` > `./.env`; parent directories never searched |
-| `auth` | `AuthManager` (JWT cookie session, scrypt password hashing, per-IP/global rate limiting) + `verify_api_token`, `is_secure_context`, `client_ip` |
-| `config` | `ConfigManager` — `.env`-backed, hot-reload via mtime polling, writable from a UI (`update_many`) |
-| `logging_utils` | `redact()` + `CredentialFilter` — scrubs passwords/tokens/secrets from logs |
-| `timezone_utils` | `resolve_timezone(tz_name)` — safe `ZoneInfo`, falls back to UTC with a warning |
-| `credentials` | `watch_loop()` / `CredentialsStatus` — generic expiry monitor for an external CLI's OAuth credentials JSON |
-| `metrics` | `MetricsStore` — async request history on SQLite (record/get_stats/get_history/purge_old; `create_app` runs the purge hourly), free-form `extra` field for project-specific data |
-| `origin_check` | `is_same_origin()` — framework-free same-origin check for state-changing requests (`Sec-Fetch-Site`/`Origin` vs `Host`, trusted-proxy aware) |
-| `body_limit` | `BodyLimitMiddleware` — caps every request body (`AppSpec.max_body_bytes`, default 4 MiB, 413 above it); wired by `create_app` |
-| `mcp` | in-process MCP server at `/mcp`: `mount_mcp(web, build_server)` + `McpGuard` (rate limit, concurrency cap, Bearer on `MCP_AUTH_TOKENS`), extras `[app,mcp]` |
-
-Every module takes project-specific values (paths, cookie names, TTLs, JSON
-fields) as parameters — the package provides the mechanism, never the
-values.
+| `env_resolver` | `resolve_env_path()`: `--env-file` > `ENV_FILE` > `./.env`; parent directories never searched |
+| `auth` | `AuthManager` (JWT cookie session, scrypt, rate limiting), `verify_api_token`, `is_secure_context`, `client_ip` |
+| `config` | `ConfigManager`: `.env`-backed, hot-reload via mtime polling, writable from a UI |
+| `logging_utils` | `redact()` + `CredentialFilter`: scrubs passwords, tokens and secrets from logs |
+| `timezone_utils` | `resolve_timezone()`: safe `ZoneInfo`, falls back to UTC with a warning |
+| `credentials` | `watch_loop()` / `CredentialsStatus`: expiry monitor of an external CLI's credentials file |
+| `metrics` | `MetricsStore`: async request history on SQLite |
+| `origin_check` | `is_same_origin()`: same-origin check for state-changing requests |
 
 ## Installing in a consumer app
 
-`requirements.txt`:
+`requirements.txt` (add the `mcp` extra, `[app,mcp]`, for an MCP endpoint):
 
 ```
-redberry-webkit @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.21.0
+redberry-webkit[app] @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.22.0
 ```
 
 ```bash
 pip install -r requirements.txt
 ```
 
-Import name (underscore, not hyphen):
+The import name is `redberry_webkit` (underscore).
 
-```python
-from redberry_webkit.auth import AuthManager
-from redberry_webkit.env_resolver import resolve_env_path
-from redberry_webkit.config import ConfigManager
+## Running the example
+
+`_examples/basic` is a complete app: dashboard, list page, component catalogue and JSON API. The library is not
+installed in this repository's venv, so `PYTHONPATH` must point to the repository root. After the venv exists
+(`scripts/checks.sh` creates it):
+
+```bash
+cd _examples/basic
+cp .env.example .env
+PYTHONPATH=../.. ../../.venv/bin/python -m app set-password
+PYTHONPATH=../.. ../../.venv/bin/python -m app
 ```
 
-## Usage notes
+Windows (PowerShell), from the same folder: `$env:PYTHONPATH = "..\.."`, then `..\..\venv\Scripts\python -m app ...`.
 
-- `AuthManager.verify_password()`/`set_password()` are synchronous and
-  CPU/memory-bound (scrypt → ~150-250ms, ~128MB per call): in an async
-  FastAPI handler, run them via `asyncio.to_thread(...)`, never inline.
-- `ConfigManager.update_many()` validates keys and writes to `.env` safely
-  against injection — see the method's docstring for exactly what's
-  accepted/rejected.
+`python -m app set-password [--env-file PATH]` sets the dashboard password (at least 8 characters); restart a running
+app afterwards.
 
 ## Versioning
 
-Every fix/feature → a new semver tag (`vX.Y.Z`). Consumer apps update the
-pin in their own `requirements.txt` explicitly — no automatic propagation.
+Every fix or feature gets a new semver tag (`vX.Y.Z`). Consumer apps update the pin in their own `requirements.txt`
+explicitly: nothing propagates by itself.
 
 ## Development
 
@@ -63,9 +117,9 @@ scripts\checks.bat   # Windows
 scripts/checks.sh    # Linux/Mac
 ```
 
-Creates/activates the venv, installs `requirements.dev.txt`, runs `ruff check .`, `ruff format --check .` (also enforces LF line endings; fix with `ruff format .`),
-`mypy redberry_webkit`, `pytest`.
+Creates and activates the venv, installs `requirements.dev.txt`, runs `ruff check .`, `ruff format --check .` (also
+enforces LF line endings; fix with `ruff format .`), `mypy redberry_webkit`, `pytest`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

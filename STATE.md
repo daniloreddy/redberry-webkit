@@ -1,27 +1,26 @@
 # redberry-webkit — state and decisions
 
-Last updated: 2026-12-27. Read this before asking "what did we decide".
+Last updated: 2026-12-30. Read this before asking "what did we decide".
 
 ## Direction (user decisions)
 
+- **Declared pages and component catalogue in Python and Go as in Java** (decision of 2026-12-29). Apps are aligned one
+  by one by the owner's choice, not all of them. Python: done in 0.22.0; Java is the reference of the catalogue.
 - **Python, Go and Java stay**, aligned to the same rules (decisions of 2026-12-27). `redberry-webkit-ui` is
   retired and its files are edited here: `web/static/{app.css,app.js}`, `tests/ui/` (fixtures + golden HTML).
 - UI per project (no single shared UI). Text shown in the UI is **Italian**; code (comments, variables, classes,
   methods) is **English**; project docs are Italian. API error payloads stay English.
 - Config format is `.env` (`ConfigManager`).
-- `redberry_webkit.bootstrap` (v0.7.0, extra `[app]`) holds the FastAPI wiring every project used to copy:
-  login, `/ui` gate, `/health`, `/ui/config`, logging, rate limit, lifespan loops, CLI. Projects only supply an
-  `AppSpec` and their own routes (see `redberry-webapp-template`).
+- `redberry_webkit.framework` (v0.22.0, extra `[app]`) is what apps import: they declare name, config keys, pages, API
+  and MCP. `bootstrap` (login, `/ui` gate, `/health`, `/ui/config`, logging, rate limit, lifespan loops, CLI) and `web`
+  are its internal engine.
 - Template docs files (`AGENTS.md`, `CLAUDE.md`, `README.md`, ...) are created once (`_skip_if_exists`): `copier update`
   never touches them.
 
 ## TODO
 
-- **Remove NiceGUI**: `redberry_webkit/ui.py`, the `nicegui` dependency, `tests/test_ui.py`, `tests/_nicegui_app.py`,
-  the NiceGUI plugins in `tests/conftest.py`, notes in AGENTS.md/CHANGELOG. Only `ragbot` still imports it: migrate it
-  first (or keep it on v0.6.0). Release as v0.8.0.
 - Existing Python projects (dca_signal, mid_service_py, parallax-py, PRO-form, ragbot) still carry a hand-copied
-  bootstrap and pin v0.6.0.
+  bootstrap and pin v0.6.0; each moves to the framework only when the owner chooses it.
 
 ## Enforcement
 

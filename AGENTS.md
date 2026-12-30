@@ -81,45 +81,28 @@ whether this package already covers it.
   endpoint exposing the history decides the auth, not the module.
 
 - **`request_view.py`** — pure view-model over `MetricsRecord`, no
-  FastAPI/NiceGUI import (project still calls `ui.table(...)`/`add_slot(...)`
-  itself). `ip`/`user_agent` live in `MetricsRecord.extra["client_ip"]`/
+  FastAPI import. `ip`/`user_agent` live in `MetricsRecord.extra["client_ip"]`/
   `extra["user_agent"]`, not native columns — deliberate, avoids a
   migration on `data/metrics.db` files already deployed across projects.
   `request_meta()` delegates IP resolution to `auth.client_ip()`; don't
   reimplement trusted-proxy/forwarded-header handling at a project's
   `metrics.record()` call site.
 
-- **`ui.py`** — imports NiceGUI directly. Extracted after confirming
-  `_page_setup`/`_header`/`_footer`/`_logout_action` were duplicated
-  near-verbatim across mid_service_py, mailmanager, ragbot, PRO-form,
-  parallax-py, dca_signal — same shape the Go sibling already solved once
-  via `app.RenderPage`/`Options`/`NavItem`. `page()` is the single
-  entry point that replaces a project's whole `base_layout()`
-  contextmanager; `page_setup()`/`header()`/`footer()`/`metric_card()`/
-  `logout_action()` stay exported individually for a project that needs
-  finer control. `NavItem` is a `NamedTuple` (not a dataclass) so an
-  existing project's bare-tuple `NAV_ITEMS` list keeps working without a
-  forced migration to `NavItem(...)` call sites.
+- **`components/`** — the catalogue (`ui`), no FastAPI import. Components and `Cell` are sealed (built only by the
+  library), every text is escaped with `markupsafe`, a wrong value is `ValueError`, a wrong type `TypeError`.
+  Documented in `redberry_webkit/COMPONENTS.md` (`tests/test_components_docs.py` requires every name of `ui.__all__`
+  there); `classes.py` lists the classes a page may carry. `redberry-webkit-j` is the **reference**: a new component is
+  added there first, then its goldens are copied here (`tests/ui/golden/components/`, compared as parsed HTML). Check
+  the alignment by hand with `python tools/check_catalogue.py [path of redberry-webkit-j]` (default
+  `../redberry-webkit-j`; exit 1 on differences, 2 if a folder is missing; not in CI).
 
-  **Consequence (updated v0.10.0)**: NiceGUI is the optional extra `redberry-webkit[nicegui]`, not a base
-  dependency: an app that only uses `web`/`bootstrap` no longer installs NiceGUI's dependency tree. Consumers of
-  `redberry_webkit.ui` must ask for the extra. The tests install it through `requirements.dev.txt`.
-
-  **Testing `ui.py` — no Selenium/browser.** `nicegui.testing.User`
-  (in-process DOM simulation) is what the tests use, not
-  `nicegui.testing.Screen` (real-browser, needs `selenium`). The default
-  `pytest_plugins = ["nicegui.testing.plugin"]` pulls in `screen_plugin`
-  unconditionally (imports `selenium` at module level) even if a test
-  only touches `User` — so `tests/conftest.py` registers
-  `nicegui.testing.general_fixtures` + `nicegui.testing.user_plugin`
-  directly instead, skipping `screen_plugin` entirely. This needs a
-  `main_file` ini option (`tests/_nicegui_app.py`, a trivial `ui.run()`
-  stub — the `User` fixture's test harness requires *some* app entry
-  point to exist, even though it's never actually run as a server).
-  Confirmed working, sub-second, no browser/webdriver, on Windows +
-  Python 3.11 + NiceGUI 3.17. Don't switch to the full `nicegui.testing.plugin`
-  without confirming Selenium/a browser driver is actually available in
-  every environment `checks.bat`/CI runs in — it isn't today.
+- **`framework/`** — FastAPI wiring of the declared-pages model, the only package an app imports: `WebkitApp`,
+  `build`/`run`, `AppContext`, `PageRequest`, `ConfigKey`, `ApiInfo`, `McpInfo`, `CustomComponent`, `ui_violations`.
+  It wraps `bootstrap` and `web`, which are **internal**. `source_check` refuses at startup the imports in the app's
+  `app/` folder that go around it: a new public name must be re-exported by `framework/__init__.py`, a new module file
+  must be added to `_FRAMEWORK_MODULES`. `python -m app set-password` (`password.py`, dispatched by `run`) sets the
+  dashboard password; a running app must be restarted. From `_examples/basic` in this repo it needs
+  `PYTHONPATH` set to the repo root (the library is not installed in the venv).
 
 ## Known risks, accepted by design
 
@@ -156,24 +139,23 @@ and passes *after* — see the style of the tests in `test_config.py` for
 - **`web/`** — framework-free Jinja2 port of `redberry-webkit-go/app` (layout, login/config
   forms, `app.css`, status badge). Returns `str`, never touches FastAPI/Starlette: the host app owns the
   routes (`/login`, `/auth/login|logout`, `/ui/config`, `/health`) and mounts `web.STATIC_DIR` at
-  `/ui/_assets`. Autoescape is on (`StrictUndefined`): HTML goes in as `Markup`, plain `str` is
+  `/ui/_assets`. Internal since 0.22.0: apps never import it. Autoescape is on (`StrictUndefined`): HTML goes in as `Markup`, plain `str` is
   escaped. This package is now the single source of the UI: `web/static/{app.css,app.js}` and the golden files are edited here.
-  Logout is POST. Replaces `ui.py` (NiceGUI), kept until every consumer has migrated.
+  Logout is POST.
   `tests/ui/` (fixtures + golden HTML) and `tests/test_web_golden.py` freeze the rendered chrome: when a change to
   the templates or `app.css` is intended, update the golden files in the same commit. (The former `redberry-webkit-ui`
   repo, which synced these files to the Go/Java webkits, is retired: the three webkits follow the same rules, each
   with its own files.)
   HTMX and ECharts are vendored in `web/static` (`htmx.min.js`, `echarts.min.js`, see `THIRD-PARTY.md`, never
-  edited): the layout loads HTMX itself (`/ui/_assets/htmx.min.js`); ECharts is only served — a project that charts
-  adds its own `<script>` tag pointing at `/ui/_assets/echarts.min.js`.
+  edited): the layout loads HTMX itself (`/ui/_assets/htmx.min.js`); `app.js` loads ECharts only on a page that has a
+  chart.
   Favicon/logo: `WebLayout(favicon=bytes, logo=bytes)` + `asset(name)` (host serves `/ui/_assets/favicon|logo`,
   `ASSET_CACHE_CONTROL`); `detect_image_content_type` = same magic-number set as webkit-go/-j (SVG included).
 
-- **`bootstrap.py`** — FastAPI wiring shared by every dashboard project (extra `[app]`: fastapi, uvicorn,
-  python-multipart, slowapi). A project calls `create_app(AppSpec(...))` and only adds its own routers/endpoints;
-  it must not copy login routes, the auth gate, `/ui/config`, lifespan loops, security headers
-  (`_security_headers`: nosniff + `X-Frame-Options: DENY`, `setdefault` so a route can override) or the CLI back
-  into its repo.
+- **`bootstrap.py`** — internal engine under `framework/` (extra `[app]`: fastapi, uvicorn, python-multipart,
+  slowapi): login routes, auth gate, `/ui/config`, lifespan loops, security headers (`_security_headers`: nosniff +
+  `X-Frame-Options: DENY`, `setdefault` so a route can override) and CLI. Apps never call `create_app(AppSpec(...))`
+  and never copy any of this into their repo.
   Lifecycle hooks: `add_startup` (fail-fast init, before the background tasks), `add_background` (loops for the
   app's lifetime), `add_shutdown` (orderly close, reverse order, after the background tasks are cancelled, errors
   logged and skipped).
@@ -205,7 +187,7 @@ and passes *after* — see the style of the tests in `test_config.py` for
   `MCP_RATE_LIMIT` -> global concurrency cap `MCP_MAX_CONCURRENT` -> Bearer from `MCP_AUTH_TOKENS`, its own key,
   never `API_TOKENS`, 503 when unset, constant-time compare). An unparseable `MCP_RATE_LIMIT` falls back to the
   default (one warning per distinct bad value); over-cap requests wait up to 2 s (`CONCURRENCY_WAIT_S`) then 503.
-  Projects spread `MCP_CONFIG_DEFAULTS`/`MCP_CONFIG_FIELDS` into their `AppSpec`.
+  The framework wires it from `McpInfo` and adds `MCP_CONFIG_DEFAULTS`/`MCP_CONFIG_FIELDS` to the config keys.
   `build_server` is called on **every lifespan start** (the SDK session manager runs once per instance); the
   endpoint object carries `__name__` because slowapi's middleware reads it; SDK DNS-rebinding protection is
   disabled on purpose (tunnel forwards the public Host to 127.0.0.1; the Bearer gate covers the risk).
