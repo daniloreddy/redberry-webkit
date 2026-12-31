@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import os
 import threading
 import time
 from collections.abc import Iterator
@@ -41,6 +43,7 @@ def web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> WebApp:
     env_file.write_text("RATE_LIMIT=20/minute\n", encoding="utf-8")
     monkeypatch.setenv("ENV_FILE", str(env_file))
     monkeypatch.delenv("DEV", raising=False)
+    monkeypatch.delenv("DATA_DIR", raising=False)
     w = create_app(_spec(tmp_path))
 
     @w.app.get("/api/v1/example")
@@ -346,6 +349,71 @@ def test_login_verify_timeout_returns_503(client: TestClient, web: WebApp) -> No
     assert client.post("/auth/login", data={"password": "test-password-123"}).status_code == 503
 
 
+def test_login_refused_when_no_slot_frees_up(client: TestClient, web: WebApp) -> None:
+    web.auth.set_password("test-password-123")
+    web.login_slot_wait_s = 0.1
+    release = threading.Event()
+    lock = threading.Lock()
+    state = {"running": 0}
+
+    def _blocked_verify(password: str) -> bool:
+        with lock:
+            state["running"] += 1
+        release.wait(10)
+        return True
+
+    web.auth.verify_password = _blocked_verify  # type: ignore[method-assign]
+    slots = web.login_max_concurrent
+    with ThreadPoolExecutor(max_workers=slots) as pool:
+        try:
+            futures = [
+                pool.submit(client.post, "/auth/login", data={"password": "x"}, follow_redirects=False)
+                for _ in range(slots)
+            ]
+            deadline = time.monotonic() + 5
+            while state["running"] < slots and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert state["running"] == slots
+            refused = client.post("/auth/login", data={"password": "x"}, follow_redirects=False)
+            assert refused.status_code == 303
+            assert refused.headers["location"] == "/login?error=limited"
+        finally:
+            release.set()
+        assert all(f.result().headers["location"] == "/ui/" for f in futures)
+
+
+def test_login_timeout_keeps_the_slot_until_the_thread_ends(client: TestClient, web: WebApp) -> None:
+    web.auth.set_password("test-password-123")
+    web.login_verify_timeout_s = 0.05
+    web.login_slot_wait_s = 0.05
+    lock = threading.Lock()
+    state = {"now": 0, "max": 0}
+
+    def _slow_verify(password: str) -> bool:
+        with lock:
+            state["now"] += 1
+            state["max"] = max(state["max"], state["now"])
+        time.sleep(0.5)
+        with lock:
+            state["now"] -= 1
+        return True
+
+    web.auth.verify_password = _slow_verify  # type: ignore[method-assign]
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        futures = [
+            pool.submit(client.post, "/auth/login", data={"password": "x"}, follow_redirects=False) for _ in range(12)
+        ]
+        assert all(f.result().status_code in (303, 503) for f in futures)
+    assert state["max"] <= web.login_max_concurrent
+
+    # Every slot comes back once the threads end, and exactly once: a double release would raise the cap.
+    web.login_verify_timeout_s = 10
+    web.login_slot_wait_s = 5
+    response = client.post("/auth/login", data={"password": "x"}, follow_redirects=False)
+    assert response.headers["location"] == "/ui/"
+    assert web._login_semaphore._value == web.login_max_concurrent
+
+
 def test_config_page_save_roundtrip(client: TestClient, web: WebApp) -> None:
     _login(client, web)
     response = client.post(
@@ -381,7 +449,7 @@ def test_config_page_rejects_new_value_with_clear_checkbox(client: TestClient, w
         "/ui/config",
         data={"REFRESH_INTERVAL": "7", "RATE_LIMIT": "20/minute", "SMTP_TOKEN": "new", "SMTP_TOKEN__clear": "on"},
     )
-    assert response.status_code == 400
+    assert response.status_code == 422
     assert "Token SMTP: scrivi un valore nuovo oppure spunta" in response.text
     assert web.config.get("SMTP_TOKEN") == "s3cret"
     assert web.config.get("REFRESH_INTERVAL") != "7"
@@ -391,14 +459,14 @@ def test_config_page_rejects_invalid_values(client: TestClient, web: WebApp) -> 
     _login(client, web)
     bad_rate = client.post("/ui/config", data={"REFRESH_INTERVAL": "5", "RATE_LIMIT": "lots"})
     bad_interval = client.post("/ui/config", data={"REFRESH_INTERVAL": "1", "RATE_LIMIT": "5/minute"})
-    assert bad_rate.status_code == 400
+    assert bad_rate.status_code == 422
     assert "Rate limit non valido" in bad_rate.text
-    assert bad_interval.status_code == 400
+    assert bad_interval.status_code == 422
     assert "minimo 2s" in bad_interval.text
     bad_retention = client.post(
         "/ui/config", data={"REFRESH_INTERVAL": "5", "RATE_LIMIT": "5/minute", "METRICS_RETENTION_DAYS": "0"}
     )
-    assert bad_retention.status_code == 400
+    assert bad_retention.status_code == 422
     assert "minimo 1 giorno" in bad_retention.text
 
 
@@ -417,7 +485,7 @@ def test_project_validate_config_hook(tmp_path: Path, monkeypatch: pytest.Monkey
     with TestClient(w.app, headers=SAME_ORIGIN) as c:
         _login(c, w)
         response = c.post("/ui/config", data={"REFRESH_INTERVAL": "5", "RATE_LIMIT": "1/second"})
-    assert response.status_code == 400
+    assert response.status_code == 422
     assert "no way" in response.text
 
 
@@ -426,6 +494,23 @@ def test_project_config_defaults_are_merged(tmp_path: Path, monkeypatch: pytest.
     w = create_app(_spec(tmp_path, config_defaults={"MY_KEY": "v"}, secret_keys={"MY_SECRET"}))
     assert w.config.get("MY_KEY") == "v"
     assert w.config.get("REFRESH_INTERVAL") == "5"
+
+
+def test_data_dir_from_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENV_FILE", str(tmp_path / ".env"))
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("DATA_DIR", str(state_dir))
+    w = create_app(_spec(tmp_path))
+    assert w.data_dir == state_dir
+    assert (state_dir / "auth.json").exists()
+    assert not (tmp_path / "data").exists()
+
+
+def test_data_dir_blank_uses_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENV_FILE", str(tmp_path / ".env"))
+    monkeypatch.setenv("DATA_DIR", "   ")
+    w = create_app(_spec(tmp_path))
+    assert w.data_dir == tmp_path / "data"
 
 
 def test_branding_assets_404_when_unset_and_served_when_set(client: TestClient, web: WebApp) -> None:
@@ -577,6 +662,49 @@ def test_config_page_saves_textarea_with_lf(client: TestClient, web: WebApp, tmp
     assert web.config.get("WELCOME") == "Ciao\n{{name}}"
     web.config._load()
     assert web.config.get("WELCOME") == "Ciao\n{{name}}"
+
+
+def test_log_timestamps_are_utc() -> None:
+    from redberry_webkit.bootstrap import _log_formatter
+
+    formatter = _log_formatter()
+    record = logging.LogRecord(
+        name="test",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg="test message",
+        args=(),
+        exc_info=None,
+    )
+    record.created = 0.0
+    record.msecs = 0.0
+    assert formatter.format(record).startswith("1970-01-01 00:00:00,000Z")
+
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "Europe/Rome"
+    if hasattr(time, "tzset"):
+        time.tzset()
+    try:
+        record2 = logging.LogRecord(
+            name="test",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg="test message",
+            args=(),
+            exc_info=None,
+        )
+        record2.created = 0.0
+        record2.msecs = 0.0
+        assert formatter.format(record2).startswith("1970-01-01 00:00:00,000Z")
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        if hasattr(time, "tzset"):
+            time.tzset()
 
 
 def test_metrics_purge_runs_at_startup_with_configured_retention(web: WebApp, monkeypatch: pytest.MonkeyPatch) -> None:

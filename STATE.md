@@ -1,6 +1,6 @@
 # redberry-webkit — state and decisions
 
-Last updated: 2026-12-30. Read this before asking "what did we decide".
+Last updated: 2026-12-31. Read this before asking "what did we decide".
 
 ## Direction (user decisions)
 
@@ -9,8 +9,9 @@ Last updated: 2026-12-30. Read this before asking "what did we decide".
 - **Python, Go and Java stay**, aligned to the same rules (decisions of 2026-12-27). `redberry-webkit-ui` is
   retired and its files are edited here: `web/static/{app.css,app.js}`, `tests/ui/` (fixtures + golden HTML).
 - UI per project (no single shared UI). Text shown in the UI is **Italian**; code (comments, variables, classes,
-  methods) is **English**; project docs are Italian. API error payloads stay English.
+  methods) is **English**; project docs are English. API error payloads stay English.
 - Config format is `.env` (`ConfigManager`).
+- Python 3.12 minimum since 0.23.0 (projects run 3.12 in their Docker images and venvs).
 - `redberry_webkit.framework` (v0.22.0, extra `[app]`) is what apps import: they declare name, config keys, pages, API
   and MCP. `bootstrap` (login, `/ui` gate, `/health`, `/ui/config`, logging, rate limit, lifespan loops, CLI) and `web`
   are its internal engine.

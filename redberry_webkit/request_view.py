@@ -19,17 +19,6 @@ REQUEST_TABLE_BASE_COLUMNS: list[dict[str, str]] = [
 fields). A project's `ui.table(columns=...)` inserts its own app-specific column dicts
 between "ip" and "duration_s" — same order as the Go dashboards."""
 
-STATUS_CELL_SLOT = """
-<q-td :props="props">
-  <q-badge
-    :color="props.value === 'ok' ? 'positive' : 'negative'"
-    :label="props.value"
-  />
-</q-td>
-"""
-"""Vue slot for `tbl.add_slot("body-cell-status", STATUS_CELL_SLOT)` — identical string
-previously hand-duplicated in mid_service_py and mailmanager."""
-
 
 @dataclass
 class RequestRow:

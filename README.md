@@ -49,14 +49,14 @@ Then `python -m app set-password` once, and `python -m app` (`--host`, `--port`,
 
 | Area | What the app gets |
 |---|---|
-| Login | password login, JWT session cookie, brute-force block, `set-password` command |
+| Login | password login, JWT session cookie, brute-force block, `set-password` and `generate-token` commands |
 | Chrome | header, menu from the declared pages, footer, light/dark theme, served `htmx` and ECharts |
 | Pages | `ctx.page(...)` with POST, detail and fragment routes, all behind the login; `ui` components only |
 | Settings | `/ui/config` page from the declared `ConfigKey`s, saved to `.env`, hot-reloaded |
 | JSON API | `ApiInfo` + `ctx.api(router)`: metrics, per-IP rate limit, Bearer token, closed without tokens |
 | MCP | `McpInfo`: `/mcp` behind its own tokens, rate limit and concurrency cap |
 | Security | escaped output, same-origin check, security headers, body cap, redacted logs |
-| Operations | `/health`, rotating logs and `metrics.db` retention in `data/`, lifecycle hooks, background loops |
+| Operations | `/health`, rotating logs and `metrics.db` retention in `data/` (or `DATA_DIR`), lifecycle hooks, background loops |
 | Guards | startup checks of imports, `static/app.css` (variables only) and custom components; `ui_violations` for tests |
 
 `bootstrap` and `web` are the internal engine: apps import only `redberry_webkit.framework`. The other modules stay
@@ -74,6 +74,8 @@ usable on their own:
 | `origin_check` | `is_same_origin()`: same-origin check for state-changing requests |
 
 ## Installing in a consumer app
+
+Requires Python 3.12 or newer.
 
 `requirements.txt` (add the `mcp` extra, `[app,mcp]`, for an MCP endpoint):
 
@@ -103,7 +105,8 @@ PYTHONPATH=../.. ../../.venv/bin/python -m app
 Windows (PowerShell), from the same folder: `$env:PYTHONPATH = "..\.."`, then `..\..\venv\Scripts\python -m app ...`.
 
 `python -m app set-password [--env-file PATH]` sets the dashboard password (at least 8 characters); restart a running
-app afterwards.
+app afterwards. `python -m app generate-token` prints a random API token for `API_TOKENS` (nothing is
+stored).
 
 ## Versioning
 
@@ -118,7 +121,7 @@ scripts/checks.sh    # Linux/Mac
 ```
 
 Creates and activates the venv, installs `requirements.dev.txt`, runs `ruff check .`, `ruff format --check .` (also
-enforces LF line endings; fix with `ruff format .`), `mypy redberry_webkit`, `pytest`.
+enforces LF line endings; fix with `ruff format .`), `mypy redberry_webkit tests`, `pytest`.
 
 ## License
 

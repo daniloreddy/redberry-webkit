@@ -82,7 +82,7 @@ def test_resolve_keys_refuses_duplicates() -> None:
 
 @pytest.mark.parametrize(
     "key",
-    ["HOST", "PORT", "DEV", "TZ", "ENV_FILE", "TRUSTED_PROXIES", "AUTH_SECURE_COOKIE"],
+    ["HOST", "PORT", "DEV", "TZ", "ENV_FILE", "TRUSTED_PROXIES", "AUTH_SECURE_COOKIE", "DATA_DIR"],
 )
 def test_resolve_keys_refuses_boot_keys_even_without_api_or_mcp(key: str) -> None:
     with pytest.raises(ValueError, match=key):

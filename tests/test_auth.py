@@ -241,13 +241,28 @@ def test_save_chmods_temp_file_before_rename(tmp_path: Path, monkeypatch: pytest
     assert "auth.json" not in chmod_calls[0]  # must target the temp file, not the final path
 
 
-def test_load_existing_file_missing_ui_storage_secret_gets_migrated(tmp_path: Path) -> None:
+def test_legacy_ui_storage_secret_is_ignored(tmp_path: Path) -> None:
+    # A file that still carries ui_storage_secret (written by a pre-0.23.0 install)
+    # loads without error; the key is discarded at load time but never written back.
     auth_file = tmp_path / "auth.json"
-    auth_file.write_text(json.dumps({"password_hash": None, "salt": None, "secret": "s"}), encoding="utf-8")
+    original = json.dumps({"password_hash": None, "salt": None, "secret": "s", "ui_storage_secret": "abc"})
+    auth_file.write_text(original, encoding="utf-8")
     auth = AuthManager(auth_file=auth_file, cookie_name="s", token_ttl=3600)
-    assert auth.ui_storage_secret
+    assert "ui_storage_secret" not in auth._data
+    # The file's bytes do not change — ui_storage_secret was popped, not re-saved.
+    assert auth_file.read_text(encoding="utf-8") == original
+    # After set_password the key is definitely not in the file.
+    auth.set_password("new-password")
     persisted = json.loads(auth_file.read_text(encoding="utf-8"))
-    assert persisted["ui_storage_secret"] == auth.ui_storage_secret
+    assert "ui_storage_secret" not in persisted
+
+
+def test_new_auth_file_has_no_ui_storage_secret(tmp_path: Path) -> None:
+    # A freshly created auth.json must not contain ui_storage_secret.
+    auth_file = tmp_path / "auth.json"
+    AuthManager(auth_file=auth_file, cookie_name="s", token_ttl=3600)
+    data = json.loads(auth_file.read_text(encoding="utf-8"))
+    assert "ui_storage_secret" not in data
 
 
 async def test_purge_loop_purges_expired_blocks_once(auth: AuthManager) -> None:

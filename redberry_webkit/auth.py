@@ -71,15 +71,12 @@ class AuthManager:
                 "password_hash": None,
                 "salt": None,
                 "secret": secrets.token_hex(32),
-                "ui_storage_secret": secrets.token_hex(16),
             }
             self._save(data)
             logger.warning('no password configured yet; run "python -m app set-password" before logging in')
             return data
         loaded: dict[str, Any] = json.loads(raw)
-        if "ui_storage_secret" not in loaded:
-            loaded["ui_storage_secret"] = secrets.token_hex(16)
-            self._save(loaded)
+        loaded.pop("ui_storage_secret", None)
         return loaded
 
     def _save(self, data: dict[str, Any]) -> None:
@@ -103,12 +100,6 @@ class AuthManager:
             with contextlib.suppress(OSError):  # best-effort — e.g. unsupported on this filesystem/OS (Windows)
                 os.chmod(tmp_path, stat.S_IRUSR | stat.S_IWUSR)  # owner read/write only
             os.replace(tmp_path, self.auth_file)
-
-    @property
-    def ui_storage_secret(self) -> str:
-        """Per-install secret for the legacy `ui` module's app.storage.user encryption."""
-        secret: str = self._data["ui_storage_secret"]
-        return secret
 
     def has_password(self) -> bool:
         """True if a password has been configured via set_password()."""

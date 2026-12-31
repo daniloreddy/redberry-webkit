@@ -5,7 +5,7 @@ Requires the optional extra: ``pip install "redberry-webkit[app]"``.
 A project describes itself with an `AppSpec` and calls `create_app`; it gets back a `WebApp` holding the
 FastAPI app plus the shared objects (config, auth, metrics, layout, limiter). What `create_app` wires:
 .env loading, logging with credential redaction, runtime config (hot reload), dashboard auth (login/logout
-routes, `/ui/*` gate), hourly metrics retention purge (`METRICS_RETENTION_DAYS`), `/health`, `/` redirect,
+routes, `/ui/*` gate), metrics retention purge every 6 hours (`METRICS_RETENTION_DAYS`), `/health`, `/` redirect,
 the `/ui/config` page, branding assets, the shared static assets, rate limiting, security headers (nosniff,
 X-Frame-Options DENY), the same-origin check for state-changing `/ui` and `/auth/` requests and the
 bearer-token dependency for API routes. `run` is the matching CLI entry point.
@@ -19,6 +19,7 @@ import inspect
 import logging
 import os
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -79,9 +80,10 @@ SKELETON_SECRET_KEYS: frozenset[str] = frozenset({"API_TOKENS", "MCP_AUTH_TOKENS
 
 LOGIN_MAX_CONCURRENT = 4
 LOGIN_VERIFY_TIMEOUT_S = 10
+LOGIN_SLOT_WAIT_S = 2
 CONFIG_RELOAD_INTERVAL_S = 5
 CONFIG_RELOAD_ERROR_AFTER = 5
-METRICS_PURGE_INTERVAL_S = 3600
+METRICS_PURGE_INTERVAL_S = 6 * 3600
 REFRESH_INTERVAL_MIN_S = 2
 TOKEN_TTL_S = 7 * 24 * 3600
 
@@ -107,16 +109,28 @@ class AppSpec:
     """Cap on every request body, 413 above it; a callable is read on every request (a config value)."""
 
 
+def _log_formatter() -> logging.Formatter:
+    class UTCFormatter(logging.Formatter):
+        """Formatter that outputs UTC timestamps ending with 'Z'."""
+
+        converter = time.gmtime  # type: ignore[assignment]
+        default_msec_format = "%s,%03dZ"
+
+    return UTCFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
 def _setup_logging(log_dir: Path) -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     stream_handler = logging.StreamHandler()
     file_handler = RotatingFileHandler(log_dir / "app.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8")
     credential_filter = CredentialFilter()
+    formatter = _log_formatter()
+    stream_handler.setFormatter(formatter)
+    file_handler.setFormatter(formatter)
     stream_handler.addFilter(credential_filter)
     file_handler.addFilter(credential_filter)
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         handlers=[stream_handler, file_handler],
     )
 
@@ -192,7 +206,8 @@ class WebApp:
         self.spec = spec
         env_path = resolve_env_path()
         load_dotenv(env_path)
-        self.data_dir = spec.project_root / "data"
+        data_dir = os.getenv("DATA_DIR", "").strip()
+        self.data_dir = Path(data_dir) if data_dir else spec.project_root / "data"
         _setup_logging(self.data_dir / "logs")
         logger.info("Using .env=%s", env_path)
 
@@ -204,6 +219,8 @@ class WebApp:
         self.display_tz = resolve_timezone(os.getenv("TZ", "UTC"))
         self.login_max_concurrent = LOGIN_MAX_CONCURRENT
         self.login_verify_timeout_s: float = LOGIN_VERIFY_TIMEOUT_S
+        self.login_slot_wait_s: float = LOGIN_SLOT_WAIT_S
+        self._login_checks: set[asyncio.Task[bool]] = set()
 
         self.config = ConfigManager(
             defaults={**SKELETON_DEFAULTS, **spec.config_defaults},
@@ -517,7 +534,7 @@ class WebApp:
             clears = parse_config_clears(fields, form)
             problem = error or _clear_conflict(fields, updates, clears) or self._validate_config(updates)
             if problem:
-                return self._render_config(problem, ok=False, status_code=400)
+                return self._render_config(problem, ok=False, status_code=422)
             self.config.update_many(updates)
             self.config.clear_keys(clears)
             return RedirectResponse(url=f"{UI_PREFIX}/config?result=ok", status_code=303)
@@ -536,17 +553,30 @@ class WebApp:
             # out every legitimate admin login. Per-IP blocking above is the real defense.
             logger.warning("elevated login attempt volume across IPs; latest attempt from ip=%s", ip)
 
-        # scrypt (N=131072) takes ~150-250ms and ~128MB: run it off the event loop, and cap how many run at
-        # once so a burst of unauthenticated attempts cannot multiply into an unbounded memory spike.
-        async with self._login_semaphore:
-            try:
-                success = await asyncio.wait_for(
-                    asyncio.to_thread(auth.verify_password, password), timeout=self.login_verify_timeout_s
-                )
-            except TimeoutError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Login temporarily unavailable"
-                ) from exc
+        # scrypt (N=131072) takes ~150-250ms and ~128MB. The semaphore slot follows the thread (not the
+        # request) because a timeout must not free the slot while the thread keeps running — that would
+        # allow more than `login_max_concurrent` hashes to run at once. The slot is only released when
+        # the verification task actually ends.
+        try:
+            await asyncio.wait_for(self._login_semaphore.acquire(), timeout=self.login_slot_wait_s)
+        except TimeoutError:
+            logger.warning("login slot wait timed out for ip=%s; request refused", ip)
+            return RedirectResponse(url="/login?error=limited", status_code=303)
+
+        # Queued attempts may have blocked this IP while they waited.
+        if auth.is_ip_blocked(ip):
+            self._login_semaphore.release()
+            return RedirectResponse(url="/login?error=blocked", status_code=303)
+
+        check = asyncio.create_task(asyncio.to_thread(auth.verify_password, password))
+        self._login_checks.add(check)
+        check.add_done_callback(self._login_check_done)
+        try:
+            success = await asyncio.wait_for(asyncio.shield(check), timeout=self.login_verify_timeout_s)
+        except TimeoutError:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Login temporarily unavailable"
+            ) from None
         auth.record_attempt(ip, success=success)
         if not success:
             return RedirectResponse(url="/login?error=invalid", status_code=303)
@@ -561,6 +591,12 @@ class WebApp:
             max_age=auth.token_ttl,
         )
         return response
+
+    def _login_check_done(self, check: asyncio.Task[bool]) -> None:
+        self._login_checks.discard(check)
+        self._login_semaphore.release()
+        if not check.cancelled():
+            check.exception()  # mark it as retrieved: an abandoned check must not log a warning
 
 
 def create_app(spec: AppSpec) -> WebApp:

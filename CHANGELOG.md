@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.23.0
+
+- **`DATA_DIR`**: a boot setting (environment variable or `.env`) that chooses the data directory, default `data/` in the project. It holds
+  `auth.json` (dashboard password), `metrics.db` and the logs: move the existing files when you set it, or the app starts without a password.
+- **`python -m app generate-token`** prints one random API token, for `API_TOKENS`, without starting the server.
+- **Login check slots:** a login waits at most 2 s for a check slot and otherwise answers `?error=limited`. A check
+  that times out keeps its slot until it really ends, so slow checks cannot stack up.
+- **Log redaction** also covers `*_AUTH_TOKENS`, `token` and comma-separated lists of secrets.
+- **UTC log timestamps**: log lines carry UTC, so a log read on any machine is unambiguous.
+- **Metrics purge every 6 hours** (was every hour), still keeping `METRICS_RETENTION_DAYS`.
+
+### Breaking
+
+- Python 3.12 is the minimum (`requires-python >=3.12`).
+- `AuthManager.ui_storage_secret` and `request_view.STATUS_CELL_SLOT` are removed. An old `auth.json` still loads.
+- A refused `/ui/config` save answers 422 (it was 400).
+- `DATA_DIR` can no longer be declared as a config key.
+
 ## v0.22.1
 
 - **Pager:** on the first and last page `ui.pager` shows the unavailable first/previous/next/last items as

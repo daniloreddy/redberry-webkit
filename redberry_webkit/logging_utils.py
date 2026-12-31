@@ -4,9 +4,10 @@ import logging
 import re
 
 _REDACTED = "***"
+_BARE_VALUE = r'[^\s,&"\']+'
 
 
-def _kv_pattern(key: str) -> re.Pattern[str]:
+def _kv_pattern(key: str, *, is_list: bool = False) -> re.Pattern[str]:
     # Matches both bare and quoted values: `key=value`, `key: "value"`, `key='value'`.
     # The quoted alternative must come first so the alternation prefers consuming the
     # surrounding quotes (and therefore the value up to the *matching* quote) instead of
@@ -15,13 +16,18 @@ def _kv_pattern(key: str) -> re.Pattern[str]:
     # Prefix is `(?:\b|_)`, not a bare `\b` — `_` is itself a word character, so a plain
     # `\b` never matches immediately before `key` inside a snake_case identifier like
     # `ui_storage_secret` or `my_secret` (no transition between two word chars). The `_`
-    # alternative consumes that underscore explicitly so those still redact. Suffix `s?`
-    # matches a pluralized key (e.g. this project's own `API_TOKENS`), which the bare
-    # singular `key` alone would miss.
-    return re.compile(rf'(?i)((?:\b|_){key}s?["\']?\s*[:=]\s*)(?:"([^"]*)"|\'([^\']*)\'|([^\s,&"\']+))')
+    # alternative consumes that underscore explicitly so those still redact.
+    #
+    # A list value is masked whole, commas included, so that no token after the first stays
+    # readable. Plain `tokens` is not a key: counters such as `max_tokens=100` stay readable.
+    bare = rf"{_BARE_VALUE}(?:,{_BARE_VALUE})*" if is_list else _BARE_VALUE
+    return re.compile(rf'(?i)((?:\b|_){key}["\']?\s*[:=]\s*)(?:"([^"]*)"|\'([^\']*)\'|({bare}))')
 
 
-_PATTERNS = [_kv_pattern("password"), _kv_pattern("api[_-]?token"), _kv_pattern("secret")]
+_PATTERNS = [
+    _kv_pattern(r"(?:api[_-]?tokens|auth[_-]?tokens)", is_list=True),
+    _kv_pattern(r"(?:passwords?|secrets?|api[_-]?token|auth[_-]?token|token)"),
+]
 _BEARER_PATTERN = re.compile(r'(?i)(authorization["\']?\s*[:=]?\s*bearer\s+)([^\s"\']+)')
 
 

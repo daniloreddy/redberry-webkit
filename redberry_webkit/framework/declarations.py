@@ -16,7 +16,7 @@ _KEY_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 _INT_RE = re.compile(r"-?\d+")
 
 #: Boot-time keys: they live only in the environment, never in the config file.
-_BOOT_KEYS = frozenset({"HOST", "PORT", "DEV", "TZ", "ENV_FILE", "TRUSTED_PROXIES", "AUTH_SECURE_COOKIE"})
+_BOOT_KEYS = frozenset({"HOST", "PORT", "DEV", "TZ", "ENV_FILE", "TRUSTED_PROXIES", "AUTH_SECURE_COOKIE", "DATA_DIR"})
 #: Keys the framework owns: an app may never declare them, even without API or MCP.
 _FRAMEWORK_KEYS = frozenset(
     {"METRICS_RETENTION_DAYS", "API_TOKENS", "RATE_LIMIT", "MCP_AUTH_TOKENS", "MCP_RATE_LIMIT", "MCP_MAX_CONCURRENT"}

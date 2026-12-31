@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 import sys
 
+import pytest
+
 from redberry_webkit.logging_utils import CredentialFilter, redact
 
 
@@ -46,6 +48,40 @@ def test_redact_secret_suffix_of_snake_case_identifier() -> None:
 def test_redact_plural_api_tokens() -> None:
     # API_TOKENS (plural) is this ecosystem's own config key name.
     assert redact("API_TOKENS=abc123def456") == "API_TOKENS=***"
+
+
+@pytest.mark.parametrize(
+    "input_,expected",
+    [
+        # Comma-separated token list (list pattern)
+        ("API_TOKENS=abc,def next", "API_TOKENS=*** next"),
+        # auth tokens
+        ("MCP_AUTH_TOKENS=abc", "MCP_AUTH_TOKENS=***"),
+        # plain token (single value)
+        ("token=abc", "token=***"),
+        # password with prefix (plural form matches)
+        ("SMTP_PASSWORD=abc", "SMTP_PASSWORD=***"),
+        # JSON quoted token
+        ('{"token": "abc"}', '{"token": "***"}'),
+    ],
+)
+def test_redact_new_patterns(input_: str, expected: str) -> None:
+    assert redact(input_) == expected
+
+
+@pytest.mark.parametrize(
+    "input_",
+    [
+        # max_tokens → "tokens" is not a secret name
+        "max_tokens=100",
+        # prompt_tokens → same reason
+        "prompt_tokens: 12",
+        # tokens in prose — no key= pattern
+        "tokens per second: 3",
+    ],
+)
+def test_redact_does_not_match_token_counts(input_: str) -> None:
+    assert redact(input_) == input_
 
 
 def _make_record(msg: str, args: tuple[object, ...] = ()) -> logging.LogRecord:

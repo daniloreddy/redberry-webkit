@@ -23,6 +23,8 @@ from ..metrics import MetricsStore
 from ..web import NavItem
 from ..web import icon as _icon
 from .api import ApiGuard, ApiInfo
+from .api_token import COMMAND as _TOKEN_COMMAND
+from .api_token import generate_token_command
 from .app_css import validate_app_css
 from .custom import CustomComponent, load_custom
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
@@ -278,10 +280,14 @@ def run(running: RunningApp, import_string: str) -> None:
     `import_string` names the ASGI app to serve, e.g. `"app.main:asgi"` where `asgi = running.asgi`.
 
     When the first argument is `set-password` (`python -m app set-password [--env-file PATH]`) the dashboard
-    password is set instead and no server is started.
+    password is set instead, and when it is `generate-token` a random API token is printed instead: no server
+    is started in either case.
     """
     if sys.argv[1:2] == [_PASSWORD_COMMAND]:
         set_password_command(running._web.auth, sys.argv[2:])
+        return
+    if sys.argv[1:2] == [_TOKEN_COMMAND]:
+        generate_token_command(sys.argv[2:])
         return
     _bootstrap_run(import_string, running._web)
 

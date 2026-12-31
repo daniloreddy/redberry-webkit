@@ -81,13 +81,16 @@ def api_tokens_field(scope: str) -> ConfigField:
     return ConfigField(
         "API_TOKENS",
         "API token (Bearer, separati da virgola)",
-        help=f"Vuoto = API chiuse, ogni richiesta riceve 503 ({scope}). Genera un token con scripts/generate_token.",
+        help=(
+            f"Vuoto = API chiuse, ogni richiesta riceve 503 ({scope}). "
+            "Genera un token con: python -m app generate-token."
+        ),
         password=True,
     )
 
 
 def metrics_retention_field() -> ConfigField:
-    """The standard `METRICS_RETENTION_DAYS` config-page field (request history kept, purged hourly by webkit)."""
+    """The standard `METRICS_RETENTION_DAYS` config-page field (purged every 6 hours by webkit)."""
     return ConfigField(
         "METRICS_RETENTION_DAYS", "Retention metriche (giorni)", help="Minimo 1 giorno", type=FieldType.NUMBER
     )

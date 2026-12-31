@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import re
 from html.parser import HTMLParser
-from typing import TypeAlias
 
-Event: TypeAlias = tuple[object, ...]
+type Event = tuple[object, ...]
 
 
 class _Collector(HTMLParser):

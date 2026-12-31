@@ -47,7 +47,7 @@ whether this package already covers it.
   rejected; an empty/whitespace value → silently skipped (a UI save with a
   blank field must never wipe an existing key — clearing one is the explicit
   `clear_keys()`, driven by the password field's "Rimuovi il valore attuale"
-  checkbox; new value + ticked box = 400, nothing saved); a value ending in a single backslash → rejected
+  checkbox; new value + ticked box = 422, nothing saved); a value ending in a single backslash → rejected
   (confirmed: `set_key(..., quote_mode="always")` still writes the line,
   but python-dotenv's own *reader* can't parse it back and
   `dotenv_values()` silently returns an empty dict for **the whole file**,
@@ -101,8 +101,9 @@ whether this package already covers it.
   It wraps `bootstrap` and `web`, which are **internal**. `source_check` refuses at startup the imports in the app's
   `app/` folder that go around it: a new public name must be re-exported by `framework/__init__.py`, a new module file
   must be added to `_FRAMEWORK_MODULES`. `python -m app set-password` (`password.py`, dispatched by `run`) sets the
-  dashboard password; a running app must be restarted. From `_examples/basic` in this repo it needs
-  `PYTHONPATH` set to the repo root (the library is not installed in the venv).
+  dashboard password; a running app must be restarted. `python -m app generate-token` (`api_token.py`) prints an API
+  token. `DATA_DIR` (boot setting) replaces `data/` for `auth.json`, `metrics.db` and logs. From `_examples/basic` in
+  this repo these commands need `PYTHONPATH` set to the repo root (the library is not installed in the venv).
 
 ## Known risks, accepted by design
 
@@ -125,9 +126,9 @@ that consumer project's pin.
 
 ## Testing & conventions
 
-`pyproject.toml`: ruff `select = ["E", "F", "I", "UP", "B"]`, mypy
+`pyproject.toml`: ruff `select = ["E", "F", "I", "UP", "B", "SIM"]`, mypy
 `strict = true`, pytest `asyncio_mode = "auto"` (no scattered
-`@pytest.mark.asyncio`). `scripts/checks.bat`/`checks.sh` do venv-detect +
+`@pytest.mark.asyncio`). `scripts/checks.bat`/`checks.sh` do the venv detection +
 ruff + mypy + pytest in sequence — use them before every commit, not the
 individual commands by hand, so no step gets forgotten.
 
@@ -159,7 +160,7 @@ and passes *after* — see the style of the tests in `test_config.py` for
   Lifecycle hooks: `add_startup` (fail-fast init, before the background tasks), `add_background` (loops for the
   app's lifetime), `add_shutdown` (orderly close, reverse order, after the background tasks are cancelled, errors
   logged and skipped).
-  Metrics retention: the lifespan purges `metrics.db` at startup and every hour (`METRICS_PURGE_INTERVAL_S`),
+  Metrics retention: the lifespan purges `metrics.db` at startup and every 6 hours (`METRICS_PURGE_INTERVAL_S`),
   keeping `METRICS_RETENTION_DAYS` days (config, default 30, minimum 1); a failed purge is logged and retried.
   Projects never call `purge_old` themselves.
   Error shape: every error leaves as `{"detail": "<message>"}` (FastAPI's own `HTTPException` shape). Webkit
@@ -179,7 +180,9 @@ and passes *after* — see the style of the tests in `test_config.py` for
   protected route: rate limit > token > handler. `verify_api_token` applies the route's `limiter.limit` itself and
   marks the request as counted (`request.state._rate_limiting_complete`), so the slowapi decorator does not count twice.
   Behaviour that tests patch lives on `WebApp` attributes (`login_max_concurrent`, `login_verify_timeout_s`,
-  `auth`, `config`, `layout`), read at request time. Tests: `tests/test_bootstrap.py`.
+  `login_slot_wait_s`, `auth`, `config`, `layout`), read at request time. A login waits at most
+  `login_slot_wait_s` for a check slot (else `?error=limited`); a timed-out check keeps its slot until it really
+  ends. Tests: `tests/test_bootstrap.py`.
 
 - **`mcp.py`** — in-process MCP server for a webkit app (extras `[app,mcp]`: mcp >= 2, limits). The project builds its
   own `MCPServer` (tools) and calls `mount_mcp(web, build_server)`; the module owns the transport side that is
