@@ -148,3 +148,44 @@ def test_api_with_and_without_a_token(running: Any, client: TestClient) -> None:
     assert "Cachi" in [item["name"] for item in listed.json()]
     assert _names(client, "?q=Cachi") == ["Cachi"]
     assert "/api/v1/items" in client.get("/ui/requests").text
+
+
+MCP_SEED = [
+    "Albicocche",
+    "Arance",
+    "Banane",
+    "Ciliegie",
+    "Fichi",
+    "Fragole",
+    "Kiwi",
+    "Mele",
+    "Pere",
+    "Pesche",
+    "Prugne",
+    "Uva",
+]
+
+
+def test_notify_test_button_without_channels(client: TestClient) -> None:
+    assert "Invia notifica di prova" in client.get("/ui/config").text
+    response = _post(client, "/ui/config/notify-test")
+    assert response.status_code == 200
+    assert "Nessun canale configurato" in response.text
+
+
+def test_mcp_items_list_tool(client: TestClient) -> None:
+    assert _post(client, "/ui/config", {"MCP_AUTH_TOKENS": "mcp-token"}).status_code == 303
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "example_items_list", "arguments": {}},
+    }
+    accept = {"Accept": "application/json, text/event-stream"}
+    assert client.post("/mcp", json=body, headers=accept).status_code == 401
+
+    response = client.post("/mcp", json=body, headers={**accept, "Authorization": "Bearer mcp-token"})
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["isError"] is False
+    assert [item["name"] for item in result["structuredContent"]["items"]] == MCP_SEED

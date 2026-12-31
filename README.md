@@ -54,7 +54,8 @@ Then `python -m app set-password` once, and `python -m app` (`--host`, `--port`,
 | Pages | `ctx.page(...)` with POST, detail and fragment routes, all behind the login; `ui` components only |
 | Settings | `/ui/config` page from the declared `ConfigKey`s, saved to `.env`, hot-reloaded |
 | JSON API | `ApiInfo` + `ctx.api(router)`: metrics, per-IP rate limit, Bearer token, closed without tokens |
-| MCP | `McpInfo`: `/mcp` behind its own tokens, rate limit and concurrency cap |
+| MCP | `McpInfo`: `/mcp` behind its own tokens, rate limit and concurrency cap, one metrics row per request |
+| Notifications | `NotifyInfo`: Telegram and email channels, `NOTIFY_*` keys, a test button on `/ui/config`, `ctx.notifier` |
 | Security | escaped output, same-origin check, security headers, body cap, redacted logs |
 | Operations | `/health`, rotating logs and `metrics.db` retention in `data/` (or `DATA_DIR`), lifecycle hooks, background loops |
 | Guards | startup checks of imports, `static/app.css` (variables only) and custom components; `ui_violations` for tests |
@@ -73,14 +74,114 @@ usable on their own:
 | `metrics` | `MetricsStore`: async request history on SQLite |
 | `origin_check` | `is_same_origin()`: same-origin check for state-changing requests |
 
+## Notifications
+
+Declare `NotifyInfo()` in `WebkitApp.notifications()`: the app gets the `NOTIFY_*` keys on `/ui/config` (Telegram bot
+token and chat id; SMTP host, port, user, password, sender and recipients) and the `Invia notifica di prova` button.
+A channel is used only when complete. The `notify` extra (`[app,notify]`) is needed.
+
+```python
+from pathlib import Path
+
+from redberry_webkit.framework import (
+    AppContext,
+    AppInfo,
+    BannerKind,
+    NoChannelsError,
+    NotifyError,
+    NotifyInfo,
+    PageRequest,
+    PageResponse,
+    WebkitApp,
+    build,
+    ui,
+)
+
+
+class AlertApp(WebkitApp):
+    def info(self) -> AppInfo:
+        return AppInfo("Alert", "alert", Path(__file__).resolve().parent.parent)
+
+    def notifications(self) -> NotifyInfo:
+        return NotifyInfo()
+
+    def register(self, ctx: AppContext) -> None:
+        notifier = ctx.notifier
+
+        async def alert(req: PageRequest) -> PageResponse:
+            try:
+                await notifier.notify("Avviso", "Un evento da controllare")
+            except NoChannelsError:
+                return req.render(ui.banner(BannerKind.WARN, "Nessun canale configurato."))
+            except NotifyError:
+                return req.render(ui.banner(BannerKind.ERR, "Invio non riuscito (vedi log)."))
+            return req.render(ui.banner(BannerKind.OK, "Avviso inviato."))
+
+        ctx.page("/", "Home", "home", alert)
+
+
+running = build(AlertApp())
+asgi = running.asgi
+```
+
+`await ctx.notifier.notify(subject, body)` sends to every channel and raises `NoChannelsError` when none is configured,
+or `NotifyError` when all failed. Both are exported by `redberry_webkit.framework`; catch `NoChannelsError` first, it is a
+subclass of `NotifyError`. Messages never carry a secret or a URL.
+
+## MCP endpoint
+
+Declare `McpInfo(build_server=...)` in `WebkitApp.mcp()`. `build_server` returns an `MCPServer` with at least one tool
+(an app without tools refuses to start). The endpoint is `/mcp` by default, stateless streamable HTTP with JSON answers,
+and needs a Bearer token from `MCP_AUTH_TOKENS` (set on `/ui/config`; empty keeps it closed with 503). The `mcp` extra
+(`[app,mcp]`) is needed.
+
+```python
+from pathlib import Path
+
+from mcp.server.mcpserver import MCPServer
+from redberry_webkit.framework import AppContext, AppInfo, McpInfo, PageRequest, PageResponse, WebkitApp, build, ui
+
+
+def build_server() -> MCPServer:
+    server = MCPServer("hello")
+
+    @server.tool(name="hello_greet", description="Greets a name")
+    async def hello_greet(name: str) -> str:
+        return f"Ciao {name}"
+
+    return server
+
+
+class HelloApp(WebkitApp):
+    def info(self) -> AppInfo:
+        return AppInfo("Hello", "hello", Path(__file__).resolve().parent.parent)
+
+    def mcp(self) -> McpInfo:
+        return McpInfo(build_server=build_server)
+
+    def register(self, ctx: AppContext) -> None:
+        async def home(req: PageRequest) -> PageResponse:
+            return req.render(ui.text("MCP endpoint at /mcp."))
+
+        ctx.page("/", "Home", "home", home)
+
+
+running = build(HelloApp())
+asgi = running.asgi
+```
+
+Limits and defaults are declared in `McpInfo` (`path`, `rate_limit` `60/minute`, `max_concurrent` `8`, body cap 4 MiB);
+the settings page can change the limits. The example app serves the read-only tool `example_items_list`.
+
 ## Installing in a consumer app
 
 Requires Python 3.12 or newer.
 
-`requirements.txt` (add the `mcp` extra, `[app,mcp]`, for an MCP endpoint):
+`requirements.txt` (add the extras the app uses: `notify` for notifications, `mcp` for an MCP endpoint, e.g.
+`[app,notify,mcp]`):
 
 ```
-redberry-webkit[app] @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.24.0
+redberry-webkit[app] @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.25.0
 ```
 
 ```bash

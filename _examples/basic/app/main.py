@@ -1,15 +1,29 @@
-"""The declaration of the example app: identity, config keys, API and pages."""
+"""The declaration of the example app: identity, config keys, API, MCP, notifications and pages."""
 
 from pathlib import Path
 
-from redberry_webkit.framework import ApiInfo, AppContext, AppInfo, ConfigKey, WebkitApp, build
+from redberry_webkit.framework import (
+    ApiInfo,
+    AppContext,
+    AppInfo,
+    ConfigKey,
+    McpInfo,
+    NotifyInfo,
+    WebkitApp,
+    build,
+)
 
 from .api import build_router
+from .mcp_tools import build_server
 from .pages import catalog, home, items
 
 
 class ExampleApp(WebkitApp):
-    """A small complete app: a dashboard, a list, the component catalogue and a JSON API."""
+    """A small complete app: a dashboard, a list, the component catalogue, a JSON API, MCP and notifications."""
+
+    def __init__(self) -> None:
+        """Create the item store that the list page, the API and the MCP tools share."""
+        self._store = items.ItemStore()
 
     def info(self) -> AppInfo:
         """The app's identity."""
@@ -35,13 +49,20 @@ class ExampleApp(WebkitApp):
         """The JSON API, under `/api/v1`."""
         return ApiInfo("/api/v1")
 
+    def mcp(self) -> McpInfo:
+        """The MCP endpoint at `/mcp`, with the read-only tool `example_items_list`."""
+        return McpInfo(build_server=lambda: build_server(self._store))
+
+    def notifications(self) -> NotifyInfo:
+        """Telegram and email channels, configured from the settings page."""
+        return NotifyInfo()
+
     def register(self, ctx: AppContext) -> None:
-        """Declare the pages and the API routes; the pages and the API share one item store."""
-        store = items.ItemStore()
+        """Declare the pages and the API routes; the pages, the API and the MCP tools share one item store."""
         home.register(ctx)
-        items.register(ctx, store)
+        items.register(ctx, self._store)
         catalog.register(ctx)
-        ctx.api(build_router(store))
+        ctx.api(build_router(self._store))
 
 
 running = build(ExampleApp())

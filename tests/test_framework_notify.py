@@ -16,10 +16,13 @@ from urllib.parse import parse_qs
 import pytest
 from fastapi.testclient import TestClient
 
+from redberry_webkit import notify
 from redberry_webkit.framework import (
     AppContext,
     AppInfo,
     ConfigKey,
+    NoChannelsError,
+    NotifyError,
     NotifyInfo,
     PageRequest,
     PageResponse,
@@ -208,6 +211,12 @@ def test_missing_extra_is_a_clear_error() -> None:
     cause, message = out.stdout.splitlines()
     assert cause in {"ImportError", "ModuleNotFoundError"}
     assert message == 'notifications declared but the extra is missing: install "redberry-webkit[app,notify]"'
+
+
+def test_notify_errors_exported_by_the_framework_are_the_notify_classes() -> None:
+    assert NotifyError is notify.NotifyError
+    assert NoChannelsError is notify.NoChannelsError
+    assert issubclass(NoChannelsError, NotifyError)
 
 
 def test_importing_the_framework_does_not_import_notify() -> None:

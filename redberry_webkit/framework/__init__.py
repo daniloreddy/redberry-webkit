@@ -17,6 +17,7 @@ from ..components import (
     Tone,
     ui,
 )
+from ..notify_errors import NoChannelsError, NotifyError
 from .api import ApiInfo
 from .app import AppContext, RunningApp, WebkitApp, build, run
 from .app_css import validate_app_css
@@ -44,6 +45,8 @@ __all__ = [
     "FormField",
     "FormValues",
     "McpInfo",
+    "NoChannelsError",
+    "NotifyError",
     "NotifyInfo",
     "Page",
     "PageHandler",

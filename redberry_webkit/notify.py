@@ -19,6 +19,8 @@ from typing import Protocol
 import httpx
 
 from redberry_webkit.logging_utils import redact
+from redberry_webkit.notify_errors import NoChannelsError as NoChannelsError
+from redberry_webkit.notify_errors import NotifyError as NotifyError
 
 KEY_TELEGRAM_BOT_TOKEN = "NOTIFY_TELEGRAM_BOT_TOKEN"
 KEY_TELEGRAM_CHAT_ID = "NOTIFY_TELEGRAM_CHAT_ID"
@@ -43,14 +45,6 @@ _ADDRESS = re.compile(r'[^\s@<>,;:"\\]+@[^\s@<>,;:"\\]+')
 _NAMED_ADDRESS = re.compile(r"(?P<name>[^<>]*?)\s*<(?P<address>[^<>]*)>")
 
 logger = logging.getLogger(__name__)
-
-
-class NotifyError(Exception):
-    """Failure of the notify package; messages never carry a URL or a secret."""
-
-
-class NoChannelsError(NotifyError):
-    """No channel is complete: nothing is configured."""
 
 
 class Channel(Protocol):

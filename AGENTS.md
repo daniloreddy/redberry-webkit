@@ -97,7 +97,7 @@ whether this package already covers it.
   `../redberry-webkit-j`; exit 1 on differences, 2 if a folder is missing; not in CI).
 
 - **`framework/`** — FastAPI wiring of the declared-pages model, the only package an app imports: `WebkitApp`,
-  `build`/`run`, `AppContext`, `PageRequest`, `ConfigKey`, `ApiInfo`, `McpInfo`, `CustomComponent`, `ui_violations`.
+  `build`/`run`, `AppContext`, `PageRequest`, `ConfigKey`, `ApiInfo`, `McpInfo`, `NotifyInfo`, `CustomComponent`, `ui_violations`.
   It wraps `bootstrap` and `web`, which are **internal**. `source_check` refuses at startup the imports in the app's
   `app/` folder that go around it: a new public name must be re-exported by `framework/__init__.py`, a new module file
   must be added to `_FRAMEWORK_MODULES`. `python -m app set-password` (`password.py`, dispatched by `run`) sets the
@@ -106,7 +106,12 @@ whether this package already covers it.
   this repo these commands need `PYTHONPATH` set to the repo root (the library is not installed in the venv).
   Framework keys, reserved (an app that declares one is refused at startup): `LOG_LEVEL`, `UI_RATE_LIMIT`,
   `METRICS_RETENTION_DAYS` always; `API_TOKENS`, `RATE_LIMIT` with an `ApiInfo`; `MCP_AUTH_TOKENS`, `MCP_RATE_LIMIT`,
-  `MCP_MAX_CONCURRENT` with an `McpInfo`. A blank value in `.env` means the declared default, for every framework key.
+  `MCP_MAX_CONCURRENT` with an `McpInfo`; the eight `NOTIFY_*` names always (`NOTIFY_TELEGRAM_BOT_TOKEN`,
+  `NOTIFY_TELEGRAM_CHAT_ID`, `NOTIFY_SMTP_HOST`, `NOTIFY_SMTP_PORT`, `NOTIFY_SMTP_USER`, `NOTIFY_SMTP_PASSWORD`,
+  `NOTIFY_SMTP_FROM`, `NOTIFY_SMTP_TO`), their keys shown on `/ui/config` only with a `NotifyInfo`. Order on the page:
+  after `UI_RATE_LIMIT`, then the MCP keys, then the API keys. A blank value in `.env` means the declared default, for
+  every framework key. Notifications add `POST /ui/config/notify-test` (same login and origin gates as `/ui` POSTs).
+  Extras: `[app]` for the framework, `[app,notify]` for notifications (httpx), `[app,mcp]` for MCP.
 
 ## Known risks, accepted by design
 
@@ -199,3 +204,15 @@ and passes *after* — see the style of the tests in `test_config.py` for
   disabled on purpose (tunnel forwards the public Host to 127.0.0.1; the Bearer gate covers the risk).
   `current_client()` gives tools the caller's IP/User-Agent (ContextVar set by the guard). Guideline:
   `~/.claude/guidelines/py-mcp.md`. Tests: `tests/test_mcp.py`.
+  Refused at start: a declared path under a reserved prefix or colliding with the API prefix, and a server without tools.
+  Every guarded request writes one metrics row, `kind` `mcp` (refusals included), without the Authorization header.
+
+- **`notify.py`** — Telegram and email notifications (extra `notify`: httpx). `Dispatcher` reads the config on every
+  call; a channel is used only when complete. `send_each` sends to every channel in parallel within 20 s and returns
+  `(name, error|None)` per channel; `notify` succeeds when one channel delivered. Telegram posts a form to
+  `<base>/bot<token>/sendMessage`, follows no redirect, cuts the error body at 512 characters. Email is plain UTF-8:
+  port 465 is implicit TLS, otherwise STARTTLS when offered, the certificate is always checked; a user name is sent
+  only over TLS. CR/LF in subject and addresses become spaces. Errors never carry a URL or a secret. Tests:
+  `tests/test_notify.py`, `tests/test_framework_notify.py`.
+- **`notify_errors.py`** — `NotifyError` and `NoChannelsError` (no optional import). The framework re-exports both, so an
+  app catches the failures of `ctx.notifier.notify()` from `redberry_webkit.framework`; `notify.py` re-exports them too.

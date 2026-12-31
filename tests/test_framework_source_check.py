@@ -32,6 +32,14 @@ def test_clean_source_is_clean(tmp_path: Path) -> None:
     assert source_violations(root) == []
 
 
+def test_notify_errors_from_the_framework_are_allowed(tmp_path: Path) -> None:
+    root = _project(
+        tmp_path,
+        {"main.py": "from redberry_webkit.framework import NoChannelsError, NotifyError\n"},
+    )
+    assert source_violations(root) == []
+
+
 def test_import_of_starlette_is_refused(tmp_path: Path) -> None:
     root = _project(tmp_path, {"main.py": "import os\nimport starlette.responses\n"})
     assert source_violations(root) == ["app/main.py:2: import of starlette.responses is not allowed"]
