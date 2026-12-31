@@ -492,6 +492,16 @@ async def test_email_display_names_in_header_and_envelope() -> None:
     assert str(message["To"]) == "Ann Lee <ann@example.com>, bob@example.com"
 
 
+async def test_quoted_display_name_is_not_quoted_twice() -> None:
+    script = ScriptedSMTP()
+    extra = {KEY_SMTP_FROM: "a@b.it", KEY_SMTP_TO: '"Rossi D." <rcpt@example.com>'}
+    with smtp_server(script) as port:
+        await Dispatcher(config(plain_smtp_config(port, **extra))).notify("Ciao", "Corpo")
+    assert script.envelope_to == ["rcpt@example.com"]
+    message = parse_message(script.data[0])
+    assert str(message["To"]) == '"Rossi D." <rcpt@example.com>'
+
+
 async def test_one_refused_recipient_fails_the_send_without_data() -> None:
     script = ScriptedSMTP(rcpt_codes={"bob@example.com": 550})
     with smtp_server(script) as port:

@@ -1,5 +1,6 @@
 <div class="wk-form">
   {% if banner %}<p class="wk-banner {{ 'ok' if banner_ok else 'err' }}">{{ banner }}</p>{% endif %}
+  {% for b in banners %}<p class="wk-banner {{ 'ok' if b.ok else 'err' }}">{{ b.text }}</p>{% endfor %}
   <form method="post" action="/ui/config">
     {% for f in fields %}
     <label>
@@ -25,5 +26,9 @@
     </label>
     {% endfor %}
     <button type="submit">Salva</button>
+  </form>{% if action %}
+  <form method="post" action="{{ action.path }}">
+    <button type="submit">{{ action.label }}</button>
   </form>
+  {% endif %}
 </div>

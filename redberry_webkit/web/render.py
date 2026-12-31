@@ -39,6 +39,20 @@ class NavItem(NamedTuple):
     icon: str = ""
 
 
+class ConfigBanner(NamedTuple):
+    """One message above the config page: `ok` shows it green, otherwise red."""
+
+    text: str
+    ok: bool = True
+
+
+class ConfigAction(NamedTuple):
+    """An extra button on the config page, in its own form below the settings form; `path` is its POST route."""
+
+    label: str
+    path: str
+
+
 class FieldType(Enum):
     """Input kind rendered for a runtime-editable config key."""
 
@@ -249,8 +263,13 @@ class WebLayout:
         *,
         banner: str = "",
         banner_ok: bool = True,
+        banners: Sequence[ConfigBanner] = (),
+        action: ConfigAction | None = None,
     ) -> str:
-        """Render the runtime-config page in the shared layout; pass `ConfigManager.get_public()` as `values`."""
+        """Render the runtime-config page in the shared layout; pass `ConfigManager.get_public()` as `values`.
+
+        `banners` are shown after `banner`; `action` adds a second form with its button below the settings form.
+        """
         views = [
             {
                 "key": f.key,
@@ -263,5 +282,7 @@ class WebLayout:
             }
             for f in fields
         ]
-        form = _ENV.get_template("config_form.html").render(fields=views, banner=banner, banner_ok=banner_ok)
+        form = _ENV.get_template("config_form.html").render(
+            fields=views, banner=banner, banner_ok=banner_ok, banners=list(banners), action=action
+        )
         return self.render_page("Impostazioni", "Impostazioni", Markup(form))

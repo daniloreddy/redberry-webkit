@@ -56,6 +56,8 @@ from .timezone_utils import resolve_timezone
 from .web import (
     ASSET_CACHE_CONTROL,
     STATIC_DIR,
+    ConfigAction,
+    ConfigBanner,
     ConfigField,
     NavItem,
     WebLayout,
@@ -131,6 +133,8 @@ class AppSpec:
     validate_config: Callable[[dict[str, str]], str | None] | None = None
     max_body_bytes: int | Callable[[], int] = DEFAULT_MAX_BODY_BYTES
     """Cap on every request body, 413 above it; a callable is read on every request (a config value)."""
+    config_action: ConfigAction | None = None
+    """Extra button on the config page (its POST route is added by the framework); None = no button."""
 
 
 def _log_formatter() -> logging.Formatter:
@@ -538,9 +542,21 @@ class WebApp:
         data, content_type = asset
         return Response(data, media_type=content_type, headers={"Cache-Control": ASSET_CACHE_CONTROL})
 
-    def _render_config(self, banner: str = "", *, ok: bool = True, status_code: int = 200) -> HTMLResponse:
+    def _render_config(
+        self,
+        banner: str = "",
+        *,
+        ok: bool = True,
+        status_code: int = 200,
+        banners: Sequence[ConfigBanner] = (),
+    ) -> HTMLResponse:
         html = self.layout.render_config(
-            list(self.spec.config_fields), self.config.get_public(), banner=banner, banner_ok=ok
+            list(self.spec.config_fields),
+            self.config.get_public(),
+            banner=banner,
+            banner_ok=ok,
+            banners=banners,
+            action=self.spec.config_action,
         )
         return HTMLResponse(html, status_code=status_code)
 

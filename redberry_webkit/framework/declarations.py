@@ -9,6 +9,7 @@ from pathlib import Path
 
 from redberry_webkit.components.base import check_present, check_text
 from redberry_webkit.framework.mcp_info import require_mcp
+from redberry_webkit.framework.notify_info import require_notify
 from redberry_webkit.web import ConfigField, FieldType, api_tokens_field, metrics_retention_field
 
 _SLUG_RE = re.compile(r"[a-z][a-z0-9_]*")
@@ -28,6 +29,14 @@ _FRAMEWORK_KEYS = frozenset(
         "MCP_AUTH_TOKENS",
         "MCP_RATE_LIMIT",
         "MCP_MAX_CONCURRENT",
+        "NOTIFY_TELEGRAM_BOT_TOKEN",
+        "NOTIFY_TELEGRAM_CHAT_ID",
+        "NOTIFY_SMTP_HOST",
+        "NOTIFY_SMTP_PORT",
+        "NOTIFY_SMTP_USER",
+        "NOTIFY_SMTP_PASSWORD",
+        "NOTIFY_SMTP_FROM",
+        "NOTIFY_SMTP_TO",
     }
 )
 
@@ -131,12 +140,14 @@ def resolve_keys(
     api_rate_limit: str | None = None,
     api_scope: str = "",
     mcp: bool = False,
+    notifications: bool = False,
 ) -> list[ConfigKey]:
     """The app's keys plus the framework's; refuses duplicates and boot/framework-reserved keys, naming the key.
 
     `api_rate_limit` adds `API_TOKENS` and `RATE_LIMIT` (that value as the `RATE_LIMIT` default);
     `api_scope` names the protected routes in the `API_TOKENS` help. `mcp` adds `MCP_AUTH_TOKENS`,
-    `MCP_RATE_LIMIT` and `MCP_MAX_CONCURRENT`; it needs the `mcp` extra.
+    `MCP_RATE_LIMIT` and `MCP_MAX_CONCURRENT`; it needs the `mcp` extra. `notifications` adds the
+    `NOTIFY_*` keys after `UI_RATE_LIMIT`; it needs the `notify` extra.
     """
     seen: set[str] = set()
     for k in app_keys:
@@ -168,6 +179,8 @@ def resolve_keys(
             help="Per IP sulle azioni (POST) di /ui/* (es. 60/minute)",
         )
     )
+    if notifications:
+        keys.extend(_notify_keys())
     if api_rate_limit is not None:
         tokens = api_tokens_field(api_scope)
         keys.append(ConfigKey.secret("API_TOKENS", tokens.label, help=tokens.help))
@@ -179,6 +192,29 @@ def resolve_keys(
     if mcp:
         keys.extend(_mcp_keys())
     return keys
+
+
+def _notify_keys() -> list[ConfigKey]:
+    """The notification keys, labels and helps as in the other webkits; needs the `notify` extra."""
+    require_notify()
+    return [
+        ConfigKey.secret(
+            "NOTIFY_TELEGRAM_BOT_TOKEN", "Telegram: bot token", help="Canale attivo solo con token + chat id"
+        ),
+        ConfigKey.text("NOTIFY_TELEGRAM_CHAT_ID", "Telegram: chat id"),
+        ConfigKey.text(
+            "NOTIFY_SMTP_HOST",
+            "Email: host SMTP",
+            help=(
+                "Attivo con host + destinatari + mittente (o utente). Porta 465 = TLS implicito, altrimenti STARTTLS"
+            ),
+        ),
+        ConfigKey.number("NOTIFY_SMTP_PORT", "Email: porta SMTP", default=587),
+        ConfigKey.text("NOTIFY_SMTP_USER", "Email: utente SMTP"),
+        ConfigKey.secret("NOTIFY_SMTP_PASSWORD", "Email: password SMTP"),
+        ConfigKey.text("NOTIFY_SMTP_FROM", "Email: mittente", help="Vuoto = utente SMTP"),
+        ConfigKey.text("NOTIFY_SMTP_TO", "Email: destinatari", help="Separati da virgola"),
+    ]
 
 
 def _mcp_keys() -> list[ConfigKey]:

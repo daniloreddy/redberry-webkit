@@ -101,6 +101,16 @@ class Dispatcher:
 
         Raises NoChannelsError when nothing is configured, NotifyError with the joined failures when all failed.
         """
+        results = await self.send_each(subject, body)
+        failures = [f"{name}: {error}" for name, error in results if error is not None]
+        if len(failures) == len(results):
+            raise NotifyError("; ".join(failures))
+
+    async def send_each(self, subject: str, body: str) -> list[tuple[str, str | None]]:
+        """Send to every channel in parallel within 20 s; return `(channel name, error or None)` per channel.
+
+        Raises NoChannelsError when nothing is configured. Errors never carry a URL or a secret.
+        """
         channels = self.channels()
         if not channels:
             raise NoChannelsError("no notification channel configured")
@@ -111,21 +121,20 @@ class Dispatcher:
             for task in tasks:
                 task.cancel()
             raise
-        failures: list[str] = []
+        results: list[tuple[str, str | None]] = []
         for channel, task in zip(channels, tasks, strict=True):
             if task not in done:
                 task.cancel()
-                failures.append(f"{channel.name}: timed out")
+                results.append((channel.name, "timed out"))
                 logger.warning("notification failed on %s: timed out", channel.name)
                 continue
             error = _task_error(task)
             if error is None:
                 logger.info("notification sent on %s: %s", channel.name, subject)
-                continue
-            failures.append(f"{channel.name}: {error}")
-            logger.warning("notification failed on %s: %s", channel.name, error)
-        if len(failures) == len(channels):
-            raise NotifyError("; ".join(failures))
+            else:
+                logger.warning("notification failed on %s: %s", channel.name, error)
+            results.append((channel.name, error))
+        return results
 
     def _value(self, key: str, default: str = "") -> str:
         return self._get(key, default).strip()
@@ -264,9 +273,17 @@ def _mailbox(value: str) -> tuple[str, str]:
     name, address = (named["name"].strip(), named["address"].strip()) if named else ("", text)
     if not _ADDRESS.fullmatch(address):
         raise NotifyError("invalid address")
+    name = _unquote(name)
     if not name:
         return address, address
     return str(Address(display_name=name, addr_spec=address)), address
+
+
+def _unquote(name: str) -> str:
+    """Drop one pair of surrounding double quotes and unescape `\\"` and `\\\\` inside them."""
+    if len(name) >= 2 and name[0] == name[-1] == '"':
+        return re.sub(r'\\(["\\])', r"\1", name[1:-1])
+    return name
 
 
 def _expect(reply: tuple[int, bytes], phase: str) -> None:

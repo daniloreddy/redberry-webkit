@@ -20,7 +20,7 @@ from ..bootstrap import run as _bootstrap_run
 from ..components.base import check_text
 from ..config import ConfigManager
 from ..metrics import MetricsStore
-from ..web import NavItem
+from ..web import ConfigAction, ConfigBanner, NavItem
 from ..web import icon as _icon
 from .api import ApiGuard, ApiInfo
 from .api_token import COMMAND as _TOKEN_COMMAND
@@ -29,6 +29,7 @@ from .app_css import validate_app_css
 from .custom import CustomComponent, load_custom
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
 from .mcp_info import McpInfo
+from .notify_info import NotifyInfo
 from .pages import UI_PREFIX, Page, PageHandler, PageRequest, PageResponse
 from .password import COMMAND as _PASSWORD_COMMAND
 from .password import set_password_command
@@ -37,10 +38,16 @@ from .source_check import source_violations
 if TYPE_CHECKING:
     from zoneinfo import ZoneInfo
 
+    from ..notify import Dispatcher
+
 _CONFIG_ROUTE: Final = f"{UI_PREFIX}/config"
 _RESERVED_PREFIX: Final = f"{UI_PREFIX}/_"
 _CSS_HREF: Final = f"{UI_PREFIX}/_static/app.css"
 _SETTINGS_LABEL: Final = "Impostazioni"
+_NOTIFY_TEST_PATH: Final = f"{_CONFIG_ROUTE}/notify-test"
+_NOTIFY_TEST_LABEL: Final = "Invia notifica di prova"
+_NOTIFY_TEST_SUBJECT: Final = "Notifica di prova"
+_NO_CHANNELS: Final = "Nessun canale configurato"
 
 
 class WebkitApp(ABC):
@@ -66,6 +73,10 @@ class WebkitApp(ABC):
         """The MCP endpoint the app declares, served at `/mcp`; None (no MCP) by default."""
         return None
 
+    def notifications(self) -> NotifyInfo | None:
+        """The notification channels the app declares (Telegram, email); None (no notifications) by default."""
+        return None
+
     def custom(self) -> Sequence[CustomComponent]:
         """The custom components the app declares; empty by default.
 
@@ -83,13 +94,16 @@ class AppContext:
     never exposes the `WebApp` or the FastAPI app.
     """
 
-    def __init__(self, web: WebApp, app_name: str, api: ApiInfo | None = None) -> None:
+    def __init__(
+        self, web: WebApp, app_name: str, api: ApiInfo | None = None, notifier: Dispatcher | None = None
+    ) -> None:
         """Build a context; library-internal, `build()` creates it and closes it after `register`."""
         self._web = web
         self._app_name = app_name
         self._pages: list[Page] = []
         self._api = api
         self._api_registered = False
+        self._notifier = notifier
         self._open = True
 
     @property
@@ -116,6 +130,19 @@ class AppContext:
     def app_name(self) -> str:
         """The application name, as declared in `AppInfo.name`."""
         return self._app_name
+
+    @property
+    def notifier(self) -> Dispatcher:
+        """The notifier: sends to every complete channel, reading the config on every call.
+
+        Usable after `register` too (background loops, handlers). Raises RuntimeError when the app
+        declares no notifications (`WebkitApp.notifications()` returns None).
+        """
+        if self._notifier is None:
+            raise RuntimeError(
+                "no notifications declared: WebkitApp.notifications() returns None, declare a NotifyInfo"
+            )
+        return self._notifier
 
     def page(self, path: str, title: str, icon: str, handler: PageHandler) -> Page:
         """Declare a page behind the login, with its menu entry.
@@ -221,11 +248,13 @@ def build(app: WebkitApp) -> RunningApp:
         raise ValueError("\n".join(violations))
     api = app.api()
     mcp = app.mcp()
+    notify_info = app.notifications()
     keys = resolve_keys(
         app.config(),
         api_rate_limit=api.rate_limit if api else None,
         api_scope=f"{api.prefix}/*" if api else "",
         mcp=mcp is not None,
+        notifications=notify_info is not None,
     )
     custom = list(app.custom())
     static_dir = info.project_root / "static"
@@ -246,9 +275,11 @@ def build(app: WebkitApp) -> RunningApp:
         secret_keys=secret_keys(keys),
         extra_head=head,
         max_body_bytes=api.max_body_bytes if api else DEFAULT_MAX_BODY_BYTES,
+        config_action=ConfigAction(_NOTIFY_TEST_LABEL, _NOTIFY_TEST_PATH) if notify_info is not None else None,
     )
     web = WebApp(spec)
-    ctx = AppContext(web, info.name, api)
+    notifier = _build_notifier(web, notify_info) if notify_info is not None else None
+    ctx = AppContext(web, info.name, api, notifier)
     app.register(ctx)
     ctx._close()
     if api is not None:
@@ -260,6 +291,11 @@ def build(app: WebkitApp) -> RunningApp:
     for route in routes:
         web.app.router.routes.append(
             Route(route.path, endpoint=_make_endpoint(route, web, api is not None), methods=[route.method])
+        )
+    if notifier is not None:
+        # Behind the same gates as every /ui POST: login, origin check, UI rate limit.
+        web.app.router.routes.append(
+            Route(_NOTIFY_TEST_PATH, endpoint=_make_notify_test(web, notifier, info.name), methods=["POST"])
         )
     if mcp is not None:
         # Imported here: the extra is optional, and `resolve_keys` has already checked it is installed.
@@ -306,6 +342,43 @@ def _make_endpoint(
         return result.response
 
     return endpoint
+
+
+def _build_notifier(web: WebApp, info: NotifyInfo) -> Dispatcher:
+    """The notifier over the live config; imported here because the `notify` extra is checked by `resolve_keys`."""
+    from ..notify import DEFAULT_TELEGRAM_BASE_URL, Dispatcher
+
+    return Dispatcher(web.config.get, telegram_base_url=info.telegram_base_url or DEFAULT_TELEGRAM_BASE_URL)
+
+
+def _make_notify_test(
+    web: WebApp, notifier: Dispatcher, app_name: str
+) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+    """Build the endpoint of the config page's test button: send the test message, render the page with its banners."""
+
+    async def endpoint(request: Request) -> Response:
+        return web._render_config(banners=await _send_test(notifier, app_name))
+
+    return endpoint
+
+
+async def _send_test(notifier: Dispatcher, app_name: str) -> list[ConfigBanner]:
+    """Send the test message to every complete channel; the banners name the channels, never a failure text."""
+    from ..notify import NoChannelsError
+
+    body = f"Messaggio di prova inviato da {app_name}."
+    try:
+        results = await notifier.send_each(_NOTIFY_TEST_SUBJECT, body)
+    except NoChannelsError:
+        return [ConfigBanner(_NO_CHANNELS, ok=False)]
+    sent = [name for name, error in results if error is None]
+    failed = [name for name, error in results if error is not None]
+    banners: list[ConfigBanner] = []
+    if sent:
+        banners.append(ConfigBanner(f"Notifica di prova inviata: {', '.join(sent)}", ok=True))
+    if failed:
+        banners.append(ConfigBanner(f"Invio non riuscito su: {', '.join(failed)} (vedi log)", ok=False))
+    return banners
 
 
 def _resolve_routes(pages: Sequence[Page]) -> list[_ResolvedRoute]:

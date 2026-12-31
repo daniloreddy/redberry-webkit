@@ -24,6 +24,7 @@ from .audit import ui_violations
 from .custom import CustomComponent
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
 from .mcp_info import McpInfo
+from .notify_info import NotifyInfo
 from .pages import FormValues, Page, PageHandler, PageRequest, PageResponse, Upload
 
 __all__ = [
@@ -43,6 +44,7 @@ __all__ = [
     "FormField",
     "FormValues",
     "McpInfo",
+    "NotifyInfo",
     "Page",
     "PageHandler",
     "PageRequest",
