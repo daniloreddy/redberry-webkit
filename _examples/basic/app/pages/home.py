@@ -24,8 +24,10 @@ def register(ctx: AppContext) -> None:
 
 
 async def _show(req: PageRequest) -> PageResponse:
-    greeting = req.config.get("HOME_GREETING", "").strip() or "Benvenuto."
-    return req.render(ui.title("Home"), ui.text(greeting), await _requests(req))
+    notice = req.config.get("HOME_NOTICE", "").strip()
+    if notice:
+        return req.render(ui.title("Home"), ui.text(notice), await _requests(req))
+    return req.render(ui.title("Home"), await _requests(req))
 
 
 async def _refresh(req: PageRequest) -> PageResponse:
@@ -46,7 +48,7 @@ async def _requests(req: PageRequest) -> Component:
         ]
         for record in history
     ]
-    seconds = max(2, min(3600, req.config.get_int("LIVE_SECONDS", _DEFAULT_SECONDS)))
+    seconds = max(2, min(3600, req.config.get_int("REFRESH_INTERVAL", _DEFAULT_SECONDS)))
     return req.live(
         seconds,
         "/requests",

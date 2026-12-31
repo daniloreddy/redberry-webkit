@@ -80,7 +80,7 @@ Requires Python 3.12 or newer.
 `requirements.txt` (add the `mcp` extra, `[app,mcp]`, for an MCP endpoint):
 
 ```
-redberry-webkit[app] @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.22.1
+redberry-webkit[app] @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.24.0
 ```
 
 ```bash

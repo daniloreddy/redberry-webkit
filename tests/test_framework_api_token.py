@@ -32,7 +32,7 @@ def running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     env_file = tmp_path / "test.env"
     env_file.write_text("", encoding="utf-8")
     monkeypatch.setenv("ENV_FILE", str(env_file))
-    for name in ("DEV", "TZ", "API_TOKENS", "RATE_LIMIT", "HOME_GREETING", "LIVE_SECONDS"):
+    for name in ("DEV", "TZ", "API_TOKENS", "RATE_LIMIT", "HOME_NOTICE", "REFRESH_INTERVAL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sys, "path", [str(root), *sys.path])
     monkeypatch.setattr(sys, "argv", ["app"])

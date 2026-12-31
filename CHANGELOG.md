@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.24.0
+
+- **`LOG_LEVEL`** (default `INFO`): the root log level, read from `.env` and applied within 5 seconds. An invalid value keeps
+  the current level. Like `UI_RATE_LIMIT`, it exists in every app on the framework; `AppSpec` apps keep their own keys.
+- **`UI_RATE_LIMIT`** (default `60/minute`): POST requests under `/ui` are limited per IP; over the limit the answer is 429
+  with `Retry-After` and `Troppe richieste, riprova tra poco`. An unparseable value means no limit, logged once.
+- **A blank rate limit in `.env` means the default**, for `RATE_LIMIT`, `UI_RATE_LIMIT` and `MCP_RATE_LIMIT`. A limit of
+  zero is refused (422 on `/ui/config`, unparseable in the file).
+- **`MCP_RATE_LIMIT`** is checked on save, like `RATE_LIMIT` and `UI_RATE_LIMIT`.
+- **409 when `.env` cannot be written:** a refused `/ui/config` save answers `Impostazioni non salvate: .env non è scrivibile
+  (vedi log)` with status 409.
+- **Texts aligned with redberry-webkit-j and redberry-webkit-go**: same labels and help for the framework keys.
+- **Example app:** `HOME_NOTICE` (empty = hidden) replaces `HOME_GREETING`; `REFRESH_INTERVAL` (2 to 3600 s, default 5)
+  replaces `LIVE_SECONDS`.
+
+### Breaking
+
+- An app can no longer declare `LOG_LEVEL` or `UI_RATE_LIMIT`: the framework owns them, as it does `METRICS_RETENTION_DAYS`
+  and the API keys. Remove the declaration.
+- POST requests under `/ui` are limited to 60/minute per IP by default. A busy form may hit the limit: raise `UI_RATE_LIMIT`.
+- A blank rate limit in `.env` now means the default, not "no limit".
+
 ## v0.23.0
 
 - **`DATA_DIR`**: a boot setting (environment variable or `.env`) that chooses the data directory, default `data/` in the project. It holds

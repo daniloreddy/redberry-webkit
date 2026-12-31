@@ -18,8 +18,17 @@ class ExampleApp(WebkitApp):
     def config(self) -> list[ConfigKey]:
         """The two keys the home page reads."""
         return [
-            ConfigKey.text("HOME_GREETING", "Messaggio di benvenuto", default="Benvenuto nell'app di esempio."),
-            ConfigKey.number("LIVE_SECONDS", "Secondi di aggiornamento", default=5, help="Da 2 a 3600."),
+            ConfigKey.text(
+                "HOME_NOTICE",
+                "Avviso in home",
+                help="Testo mostrato nella pagina iniziale. Senza testo non compare",
+            ),
+            ConfigKey.number(
+                "REFRESH_INTERVAL",
+                "Intervallo di aggiornamento (s)",
+                default=5,
+                help="Da 2 a 3600",
+            ),
         ]
 
     def api(self) -> ApiInfo:

@@ -104,6 +104,9 @@ whether this package already covers it.
   dashboard password; a running app must be restarted. `python -m app generate-token` (`api_token.py`) prints an API
   token. `DATA_DIR` (boot setting) replaces `data/` for `auth.json`, `metrics.db` and logs. From `_examples/basic` in
   this repo these commands need `PYTHONPATH` set to the repo root (the library is not installed in the venv).
+  Framework keys, reserved (an app that declares one is refused at startup): `LOG_LEVEL`, `UI_RATE_LIMIT`,
+  `METRICS_RETENTION_DAYS` always; `API_TOKENS`, `RATE_LIMIT` with an `ApiInfo`; `MCP_AUTH_TOKENS`, `MCP_RATE_LIMIT`,
+  `MCP_MAX_CONCURRENT` with an `McpInfo`. A blank value in `.env` means the declared default, for every framework key.
 
 ## Known risks, accepted by design
 

@@ -32,7 +32,7 @@ def running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     env_file = tmp_path / "test.env"
     env_file.write_text("", encoding="utf-8")
     monkeypatch.setenv("ENV_FILE", str(env_file))
-    for name in ("DEV", "TZ", "API_TOKENS", "RATE_LIMIT", "HOME_GREETING", "LIVE_SECONDS"):
+    for name in ("DEV", "TZ", "API_TOKENS", "RATE_LIMIT", "HOME_NOTICE", "REFRESH_INTERVAL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sys, "path", [str(root), *sys.path])
     _forget_app_modules()
@@ -80,6 +80,14 @@ def test_fragments_and_catalog_actions(running: Any, client: TestClient) -> None
     invalid = _post(client, "/ui/catalog", {"name": ""})
     assert "Il nome è obbligatorio." in invalid.text
     assert ui_violations(invalid.text, running.custom_components) == []
+
+
+def test_home_notice_shows_only_when_set(client: TestClient) -> None:
+    assert "Chiusura alle 18" not in client.get("/ui/").text
+    assert _post(client, "/ui/config", {"HOME_NOTICE": "Chiusura alle 18"}).status_code == 303
+    assert "Chiusura alle 18" in client.get("/ui/").text
+    assert _post(client, "/ui/config", {"HOME_NOTICE": "   "}).status_code == 303
+    assert "Chiusura alle 18" in client.get("/ui/").text
 
 
 def test_add_and_delete_an_item(client: TestClient) -> None:
