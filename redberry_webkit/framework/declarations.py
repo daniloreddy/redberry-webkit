@@ -140,14 +140,18 @@ def resolve_keys(
     api_rate_limit: str | None = None,
     api_scope: str = "",
     mcp: bool = False,
+    mcp_path: str = "/mcp",
+    mcp_rate_limit: str = "60/minute",
+    mcp_max_concurrent: int = 8,
     notifications: bool = False,
 ) -> list[ConfigKey]:
     """The app's keys plus the framework's; refuses duplicates and boot/framework-reserved keys, naming the key.
 
-    `api_rate_limit` adds `API_TOKENS` and `RATE_LIMIT` (that value as the `RATE_LIMIT` default);
-    `api_scope` names the protected routes in the `API_TOKENS` help. `mcp` adds `MCP_AUTH_TOKENS`,
-    `MCP_RATE_LIMIT` and `MCP_MAX_CONCURRENT`; it needs the `mcp` extra. `notifications` adds the
-    `NOTIFY_*` keys after `UI_RATE_LIMIT`; it needs the `notify` extra.
+    `notifications` adds the `NOTIFY_*` keys after `UI_RATE_LIMIT`; it needs the `notify` extra. `mcp` adds
+    `MCP_AUTH_TOKENS`, `MCP_RATE_LIMIT` and `MCP_MAX_CONCURRENT` after them, with the declared path in their help
+    and the declared rate limit and cap as defaults; it needs the `mcp` extra. `api_rate_limit` adds `API_TOKENS`
+    and `RATE_LIMIT` last (that value as the `RATE_LIMIT` default); `api_scope` names the protected routes in the
+    `API_TOKENS` help.
     """
     seen: set[str] = set()
     for k in app_keys:
@@ -181,6 +185,8 @@ def resolve_keys(
     )
     if notifications:
         keys.extend(_notify_keys())
+    if mcp:
+        keys.extend(_mcp_keys(mcp_path, mcp_rate_limit, mcp_max_concurrent))
     if api_rate_limit is not None:
         tokens = api_tokens_field(api_scope)
         keys.append(ConfigKey.secret("API_TOKENS", tokens.label, help=tokens.help))
@@ -189,8 +195,6 @@ def resolve_keys(
                 "RATE_LIMIT", "Rate limit API", default=api_rate_limit, help=f"Per IP su {api_scope} (es. 60/minute)"
             )
         )
-    if mcp:
-        keys.extend(_mcp_keys())
     return keys
 
 
@@ -217,14 +221,14 @@ def _notify_keys() -> list[ConfigKey]:
     ]
 
 
-def _mcp_keys() -> list[ConfigKey]:
-    """The MCP guard keys, described by `redberry_webkit.mcp`; imported only when MCP is declared."""
+def _mcp_keys(path: str, rate_limit: str, max_concurrent: int) -> list[ConfigKey]:
+    """The MCP guard keys with the declared path and defaults, described by `redberry_webkit.mcp`; needs the extra."""
     require_mcp()
-    from redberry_webkit.mcp import MCP_CONFIG_DEFAULTS, MCP_CONFIG_FIELDS
+    from redberry_webkit.mcp import mcp_config_defaults, mcp_config_fields
 
+    defaults = mcp_config_defaults(rate_limit, max_concurrent)
     return [
-        ConfigKey(f.key, MCP_CONFIG_DEFAULTS[f.key], f.label, f.help, f.type, f.password, True)
-        for f in MCP_CONFIG_FIELDS
+        ConfigKey(f.key, defaults[f.key], f.label, f.help, f.type, f.password, True) for f in mcp_config_fields(path)
     ]
 
 

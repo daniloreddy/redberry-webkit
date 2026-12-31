@@ -28,7 +28,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .auth import verify_api_token as verify_bearer_token
 from .config import ConfigManager
+from .metrics import MetricsStore
 from .rate_limit import parse_rate_limit
+from .request_metrics import record_request
 from .request_view import request_meta
 from .web import ConfigField, FieldType
 
@@ -41,37 +43,53 @@ logger = logging.getLogger(__name__)
 
 MCP_PATH = "/mcp"
 DEFAULT_MAX_REQUEST_BODY_SIZE = 4 << 20
+DEFAULT_RATE_LIMIT = "60/minute"
+DEFAULT_MAX_CONCURRENT = 8
 CONCURRENCY_WAIT_S = 2.0
 
-MCP_CONFIG_DEFAULTS: dict[str, str] = {
-    "MCP_AUTH_TOKENS": "",
-    "MCP_RATE_LIMIT": "60/minute",
-    "MCP_MAX_CONCURRENT": "8",
-}
+
+def mcp_config_defaults(
+    rate_limit: str = DEFAULT_RATE_LIMIT, max_concurrent: int = DEFAULT_MAX_CONCURRENT
+) -> dict[str, str]:
+    """The MCP config keys with their defaults; the declared rate limit and cap replace the built-in ones."""
+    return {
+        "MCP_AUTH_TOKENS": "",
+        "MCP_RATE_LIMIT": rate_limit,
+        "MCP_MAX_CONCURRENT": str(max_concurrent),
+    }
+
+
+def mcp_config_fields(path: str = MCP_PATH) -> list[ConfigField]:
+    """The MCP config fields; the help of the rate limit names the declared path."""
+    return [
+        ConfigField(
+            "MCP_AUTH_TOKENS",
+            "Token MCP",
+            help=(
+                "Separati da virgola. Vuoto = endpoint "
+                f"{path} chiuso (503). Genera un token con: python -m app generate-token"
+            ),
+            password=True,
+        ),
+        ConfigField(
+            "MCP_RATE_LIMIT",
+            "Rate limit MCP",
+            help=f"Globale su {path} (es. 60/minute)",
+        ),
+        ConfigField(
+            "MCP_MAX_CONCURRENT",
+            "Richieste MCP contemporanee",
+            help="Oltre il limite: attesa di 2 secondi, poi 503",
+            type=FieldType.NUMBER,
+        ),
+    ]
+
+
+MCP_CONFIG_DEFAULTS: dict[str, str] = mcp_config_defaults()
 """Spread into ``AppSpec.config_defaults``."""
 
-MCP_CONFIG_FIELDS: list[ConfigField] = [
-    ConfigField(
-        "MCP_AUTH_TOKENS",
-        "Token MCP",
-        help=(
-            "Separati da virgola. Vuoto = endpoint /mcp chiuso (503). Genera un token con: python -m app generate-token"
-        ),
-        password=True,
-    ),
-    ConfigField(
-        "MCP_RATE_LIMIT",
-        "Rate limit MCP",
-        help="Globale su /mcp (es. 60/minute)",
-    ),
-    ConfigField(
-        "MCP_MAX_CONCURRENT",
-        "Richieste MCP contemporanee",
-        help="Oltre il limite: attesa di 2 secondi, poi 503",
-        type=FieldType.NUMBER,
-    ),
-]
-"""Extend ``AppSpec.config_fields`` with these to edit the MCP guards from /ui/config."""
+MCP_CONFIG_FIELDS: list[ConfigField] = mcp_config_fields()
+"""Extend ``AppSpec.config_fields`` with these to edit the MCP guards from /ui/config (path ``/mcp``)."""
 
 _client_info: ContextVar[tuple[str, str]] = ContextVar("redberry_mcp_client_info", default=("", ""))
 
@@ -90,42 +108,77 @@ def validation_message(exc: ValidationError) -> str:
 
 
 class McpGuard:
-    """ASGI wrapper for /mcp: global rate limit -> global concurrency cap -> bearer (MCP_AUTH_TOKENS) -> handler.
+    """ASGI wrapper for the MCP path: metrics -> global rate limit -> global concurrency cap -> bearer -> handler.
 
     The two DoS guards are global (constant key), not per-IP: behind a tunnel every request shares one IP. They run
-    before the bearer check so a flood with wrong tokens is limited too. Limits are read live from config.
+    before the bearer check so a flood with wrong tokens is limited too. Limits are read live from config; an invalid
+    value falls back to the declared default (`default_rate_limit`, `default_max_concurrent`), warned once per value.
     """
 
-    def __init__(self, app: ASGIApp, config: ConfigManager, trusted_proxies: set[str]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        config: ConfigManager,
+        metrics: MetricsStore,
+        trusted_proxies: set[str],
+        *,
+        default_rate_limit: str = DEFAULT_RATE_LIMIT,
+        default_max_concurrent: int = DEFAULT_MAX_CONCURRENT,
+    ) -> None:
         self._app = app
         self._config = config
+        self._metrics = metrics
         self._trusted_proxies = trusted_proxies
+        self._default_rate_limit = default_rate_limit
+        self._default_max_concurrent = default_max_concurrent
         self._limiter = FixedWindowRateLimiter(MemoryStorage())
         self._inflight = 0
-        self._bad_rate_limit: str | None = None
+        self._bad_rate_limits: set[str] = set()
+        self._bad_max_concurrent: set[str] = set()
 
     def _rate_limited(self) -> int | None:
         """Seconds until the window resets when over MCP_RATE_LIMIT, else None. Unparseable value = the default."""
-        raw = self._config.get("MCP_RATE_LIMIT", "").strip() or MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"]
-        try:
-            item = parse_rate_limit(raw)
-        except ValueError:
-            # Log only when the bad value changes: a flood of requests would otherwise flood the log.
-            if self._bad_rate_limit != raw:
-                self._bad_rate_limit = raw
-                logger.warning(
-                    "MCP_RATE_LIMIT %r is not parseable; using the default %s",
-                    raw,
-                    MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"],
-                )
-            item = parse_rate_limit(MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"])
+        raw = self._config.get("MCP_RATE_LIMIT", "").strip()
+        item = None
+        if raw:
+            try:
+                item = parse_rate_limit(raw)
+            except ValueError:
+                # Log only once per bad value: a flood of requests would otherwise flood the log.
+                if raw not in self._bad_rate_limits:
+                    self._bad_rate_limits.add(raw)
+                    logger.warning(
+                        "MCP_RATE_LIMIT %r is not parseable; using the default %s", raw, self._default_rate_limit
+                    )
+        if item is None:
+            item = parse_rate_limit(self._default_rate_limit)
         if self._limiter.hit(item, "global"):
             return None
         stats = self._limiter.get_window_stats(item, "global")
         return max(1, int(stats.reset_time - time.time()) + 1)
 
+    def _max_concurrent(self) -> int:
+        """MCP_MAX_CONCURRENT read live. Blank = the default; not a number or below 1 = the default, warned once."""
+        raw = self._config.get("MCP_MAX_CONCURRENT", "").strip()
+        if not raw:
+            return self._default_max_concurrent
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value >= 1:
+            return value
+        if raw not in self._bad_max_concurrent:
+            self._bad_max_concurrent.add(raw)
+            logger.warning(
+                "MCP_MAX_CONCURRENT %r is not a number of at least 1; using the default %d",
+                raw,
+                self._default_max_concurrent,
+            )
+        return self._default_max_concurrent
+
     async def _acquire(self) -> bool:
-        limit = max(1, self._config.get_int("MCP_MAX_CONCURRENT", 8))
+        limit = self._max_concurrent()
         deadline = time.monotonic() + CONCURRENCY_WAIT_S
         while self._inflight >= limit:
             if time.monotonic() >= deadline:
@@ -149,6 +202,13 @@ class McpGuard:
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
+
+        async def guarded(_ip: str, receive: Receive, send: Send) -> None:
+            await self._guarded(scope, receive, send)
+
+        await record_request(self._metrics, self._trusted_proxies, "mcp", scope, receive, send, guarded)
+
+    async def _guarded(self, scope: Scope, receive: Receive, send: Send) -> None:
         retry_after = self._rate_limited()
         if retry_after is not None:
             await JSONResponse(
@@ -195,22 +255,30 @@ def mount_mcp(
     build_server: Callable[[], MCPServer],
     *,
     max_request_body_size: int = DEFAULT_MAX_REQUEST_BODY_SIZE,
+    path: str = MCP_PATH,
+    rate_limit: str = DEFAULT_RATE_LIMIT,
+    max_concurrent: int = DEFAULT_MAX_CONCURRENT,
 ) -> McpEndpoint:
-    """Serve the project's MCP server at /mcp on ``web.app`` (stateless JSON, no long-held streams).
+    """Serve the project's MCP server at ``path`` (default /mcp) on ``web.app`` (stateless JSON, no long-held streams).
 
     ``build_server`` is called on every lifespan start: the SDK's session manager can run only once per instance.
-    Raise ``max_request_body_size`` (default 4 MiB) when a tool accepts large payloads such as attachments.
+    The start is refused when the server registers no tool. Raise ``max_request_body_size`` (default 4 MiB) when a
+    tool accepts large payloads such as attachments. ``rate_limit`` and ``max_concurrent`` are the defaults used when
+    the config value is missing or invalid.
     """
     app: FastAPI = web.app
     endpoint = McpEndpoint()
-    app.router.routes.append(Route(MCP_PATH, endpoint=endpoint, methods=["GET", "POST", "DELETE"]))
+    app.router.routes.append(Route(path, endpoint=endpoint, methods=["GET", "POST", "DELETE"]))
+    web.body_limit_exempt.add(path)
     host_lifespan = app.router.lifespan_context
 
     @contextlib.asynccontextmanager
     async def lifespan(a: FastAPI) -> AsyncIterator[None]:
         server = build_server()
+        if not await server.list_tools():
+            raise RuntimeError("MCP declared but no tool is registered: build_server must register at least one tool")
         inner = server.streamable_http_app(
-            streamable_http_path=MCP_PATH,
+            streamable_http_path=path,
             stateless_http=True,
             json_response=True,
             max_request_body_size=max_request_body_size,
@@ -218,7 +286,14 @@ def mount_mcp(
             # check would 403 every tunneled request. McpGuard (fail-closed bearer) covers the risk it exists for.
             transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
         )
-        endpoint.guard = McpGuard(inner, web.config, web.trusted_proxies)
+        endpoint.guard = McpGuard(
+            inner,
+            web.config,
+            web.metrics,
+            web.trusted_proxies,
+            default_rate_limit=rate_limit,
+            default_max_concurrent=max_concurrent,
+        )
         try:
             async with host_lifespan(a), server.session_manager.run():
                 yield

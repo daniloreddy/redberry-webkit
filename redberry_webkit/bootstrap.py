@@ -69,8 +69,6 @@ logger = logging.getLogger(__name__)
 
 UI_PREFIX = "/ui"
 LOGIN_PATHS = frozenset({"/login", "/auth/login", "/auth/logout"})
-# /mcp has its own cap: `mount_mcp(max_request_body_size=...)`.
-BODY_LIMIT_EXEMPT_PATHS = frozenset({"/mcp"})
 
 UI_BYPASS_PREFIXES = (f"{UI_PREFIX}/_assets", f"{UI_PREFIX}/_static")
 
@@ -254,6 +252,8 @@ class WebApp:
         self.login_slot_wait_s: float = LOGIN_SLOT_WAIT_S
         self._login_checks: set[asyncio.Task[bool]] = set()
 
+        # Paths the body cap skips: /mcp by name, and the MCP endpoint's declared path (it has its own cap).
+        self.body_limit_exempt: set[str] = {"/mcp"}
         self.config = ConfigManager(
             defaults={**SKELETON_DEFAULTS, **spec.config_defaults},
             secret_keys=set(SKELETON_SECRET_KEYS) | spec.secret_keys,
@@ -291,7 +291,7 @@ class WebApp:
         self.app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
         self.app.add_exception_handler(Exception, _unhandled_error_handler)
         # Registered first = innermost: the 413 it raises reaches the exception handlers above.
-        self.app.add_middleware(BodyLimitMiddleware, limit=self._max_body_bytes, exempt=BODY_LIMIT_EXEMPT_PATHS)
+        self.app.add_middleware(BodyLimitMiddleware, limit=self._max_body_bytes, exempt=self.body_limit_exempt)
         self.app.add_middleware(SlowAPIMiddleware)
         self.app.middleware("http")(self._auth_gate)
         self.app.middleware("http")(self._origin_gate)

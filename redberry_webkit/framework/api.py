@@ -8,18 +8,17 @@ import time
 from dataclasses import dataclass
 from typing import Final
 
-import anyio
 from limits.storage import MemoryStorage
 from limits.strategies import FixedWindowRateLimiter
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
-from ..auth import client_ip, verify_api_token
+from ..auth import verify_api_token
 from ..body_limit import DEFAULT_MAX_BODY_BYTES
 from ..bootstrap import _RATE_LIMIT_RE, WebApp
-from ..metrics import MetricsRecord
 from ..rate_limit import parse_rate_limit
+from ..request_metrics import record_request
 
 logger = logging.getLogger(__name__)
 
@@ -83,55 +82,17 @@ class ApiGuard:
         return path == self._prefix or path.startswith(f"{self._prefix}/")
 
     async def _measured(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Run the guarded call and record it once, when the response ends."""
+        """Run the guarded call and record it once, when the response ends (refusals included)."""
         headers = Headers(scope=scope)
-        client = scope.get("client")
-        ip = client_ip(headers, client[0] if client else "unknown", self._web.trusted_proxies)
-        extra = {"client_ip": ip, "user_agent": headers.get("user-agent", ""), "path": scope["path"]}
-        started_at = time.time()
-        started = time.monotonic()
-        code = 500
-        recorded = False
 
-        async def record() -> None:
-            nonlocal recorded
-            if recorded:
-                return
-            recorded = True
-            failed = code >= 400
-            entry = MetricsRecord(
-                timestamp=started_at,
-                status="error" if failed else "ok",
-                duration_s=time.monotonic() - started,
-                error_message=f"HTTP {code}" if failed else None,
-                extra=extra,
-            )
-            # Shielded: a cancelled request (client gone) is still recorded.
-            with anyio.CancelScope(shield=True):
-                try:
-                    await self._web.metrics.record(entry)
-                except Exception:
-                    logger.warning("API metrics record failed", exc_info=True)
-
-        async def tracked_send(message: Message) -> None:
-            nonlocal code
-            if message["type"] == "http.response.start":
-                code = message["status"]
-            await send(message)
-            if message["type"] == "http.response.body" and not message.get("more_body", False):
-                await record()
-
-        try:
+        async def guarded(ip: str, receive: Receive, send: Send) -> None:
             refusal = self._rate_refusal(ip) or self._token_refusal(headers)
             if refusal is not None:
-                await refusal(scope, receive, tracked_send)
+                await refusal(scope, receive, send)
             else:
-                await self._app(scope, receive, tracked_send)
-        except Exception:
-            code = 500
-            raise
-        finally:
-            await record()
+                await self._app(scope, receive, send)
+
+        await record_request(self._web.metrics, self._web.trusted_proxies, "api", scope, receive, send, guarded)
 
     def _rate_refusal(self, ip: str) -> JSONResponse | None:
         """The 429 answer when `ip` is over `RATE_LIMIT`; blank means the declared default, unparseable = no limit."""

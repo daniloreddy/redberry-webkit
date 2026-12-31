@@ -211,7 +211,7 @@ def test_valid_token_answers_200_and_is_recorded(tmp_path: Path, monkeypatch: py
         assert response.json() == {"pong": "ok"}
         [record] = _records(running)
         assert (record.status, record.error_message) == ("ok", None)
-        assert record.extra == {"client_ip": "testclient", "user_agent": "probe", "path": "/api/v1/ping"}
+        assert record.extra == {"kind": "api", "client_ip": "testclient", "user_agent": "probe", "path": "/api/v1/ping"}
 
 
 def test_over_the_limit_answers_429_also_with_a_wrong_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

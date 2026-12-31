@@ -28,7 +28,7 @@ from .api_token import generate_token_command
 from .app_css import validate_app_css
 from .custom import CustomComponent, load_custom
 from .declarations import AppInfo, ConfigKey, config_fields, defaults, resolve_keys, secret_keys
-from .mcp_info import McpInfo
+from .mcp_info import McpInfo, check_declared_path
 from .notify_info import NotifyInfo
 from .pages import UI_PREFIX, Page, PageHandler, PageRequest, PageResponse
 from .password import COMMAND as _PASSWORD_COMMAND
@@ -249,11 +249,16 @@ def build(app: WebkitApp) -> RunningApp:
     api = app.api()
     mcp = app.mcp()
     notify_info = app.notifications()
+    if mcp is not None:
+        check_declared_path(mcp.path, api.prefix if api else None)
     keys = resolve_keys(
         app.config(),
         api_rate_limit=api.rate_limit if api else None,
         api_scope=f"{api.prefix}/*" if api else "",
         mcp=mcp is not None,
+        mcp_path=mcp.path if mcp else "/mcp",
+        mcp_rate_limit=mcp.rate_limit if mcp else "60/minute",
+        mcp_max_concurrent=mcp.max_concurrent if mcp else 8,
         notifications=notify_info is not None,
     )
     custom = list(app.custom())
@@ -302,7 +307,14 @@ def build(app: WebkitApp) -> RunningApp:
         from ..mcp import mount_mcp
 
         # After `register`: the MCP lifespan wraps the app's final one.
-        mount_mcp(web, mcp.build_server, max_request_body_size=mcp.max_request_body_size)
+        mount_mcp(
+            web,
+            mcp.build_server,
+            max_request_body_size=mcp.max_request_body_size,
+            path=mcp.path,
+            rate_limit=mcp.rate_limit,
+            max_concurrent=mcp.max_concurrent,
+        )
     web.layout.nav_items = [NavItem(page.title, page.href, _icon(page.icon)) for page in ctx._pages]
     web.layout.nav_items.append(NavItem(_SETTINGS_LABEL, _CONFIG_ROUTE, _icon("sliders")))
     web.layout.footer_right = info.footer_right

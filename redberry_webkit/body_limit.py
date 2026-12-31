@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Set
 
 from fastapi import HTTPException
 from starlette.datastructures import Headers
@@ -15,10 +15,11 @@ class BodyLimitMiddleware:
     """Answers 413 when a route reads a body over the limit, declared (Content-Length) or actual (chunked).
 
     The error is raised where the body is read, so it leaves through the app's own exception handlers and a request
-    refused earlier (429, 401) keeps its status. `limit` is read on every request. Paths in `exempt` are not capped.
+    refused earlier (429, 401) keeps its status. `limit` is read on every request. Paths in `exempt` are not capped;
+    the set is read on every request, so a path added after the middleware is built takes effect.
     """
 
-    def __init__(self, app: ASGIApp, limit: Callable[[], int], exempt: frozenset[str] = frozenset()) -> None:
+    def __init__(self, app: ASGIApp, limit: Callable[[], int], exempt: Set[str] = frozenset()) -> None:
         self._app = app
         self._limit = limit
         self._exempt = exempt
