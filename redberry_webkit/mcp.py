@@ -16,7 +16,6 @@ from collections.abc import AsyncIterator, Callable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
-from limits import parse
 from limits.storage import MemoryStorage
 from limits.strategies import FixedWindowRateLimiter
 from mcp.server.mcpserver import MCPServer
@@ -29,6 +28,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .auth import verify_api_token as verify_bearer_token
 from .config import ConfigManager
+from .rate_limit import parse_rate_limit
 from .request_view import request_meta
 from .web import ConfigField, FieldType
 
@@ -53,16 +53,23 @@ MCP_CONFIG_DEFAULTS: dict[str, str] = {
 MCP_CONFIG_FIELDS: list[ConfigField] = [
     ConfigField(
         "MCP_AUTH_TOKENS",
-        "MCP: token (Bearer, separati da virgola)",
-        help="Vuoto = /mcp chiuso, ogni richiesta riceve 503. Separati da API_TOKENS.",
+        "Token MCP",
+        help=(
+            "Separati da virgola. Vuoto = endpoint /mcp chiuso (503). Genera un token con: python -m app generate-token"
+        ),
         password=True,
     ),
     ConfigField(
         "MCP_RATE_LIMIT",
-        "MCP: rate limit globale (es. 60/minute)",
-        help="Globale (non per-IP), applicato a /mcp prima del controllo Bearer",
+        "Rate limit MCP",
+        help="Globale su /mcp (es. 60/minute)",
     ),
-    ConfigField("MCP_MAX_CONCURRENT", "MCP: richieste concorrenti massime", type=FieldType.NUMBER),
+    ConfigField(
+        "MCP_MAX_CONCURRENT",
+        "Richieste MCP contemporanee",
+        help="Oltre il limite: attesa di 2 secondi, poi 503",
+        type=FieldType.NUMBER,
+    ),
 ]
 """Extend ``AppSpec.config_fields`` with these to edit the MCP guards from /ui/config."""
 
@@ -99,9 +106,9 @@ class McpGuard:
 
     def _rate_limited(self) -> int | None:
         """Seconds until the window resets when over MCP_RATE_LIMIT, else None. Unparseable value = the default."""
-        raw = self._config.get("MCP_RATE_LIMIT", MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"])
+        raw = self._config.get("MCP_RATE_LIMIT", "").strip() or MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"]
         try:
-            item = parse(raw)
+            item = parse_rate_limit(raw)
         except ValueError:
             # Log only when the bad value changes: a flood of requests would otherwise flood the log.
             if self._bad_rate_limit != raw:
@@ -111,7 +118,7 @@ class McpGuard:
                     raw,
                     MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"],
                 )
-            item = parse(MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"])
+            item = parse_rate_limit(MCP_CONFIG_DEFAULTS["MCP_RATE_LIMIT"])
         if self._limiter.hit(item, "global"):
             return None
         stats = self._limiter.get_window_stats(item, "global")

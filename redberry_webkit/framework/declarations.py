@@ -19,7 +19,16 @@ _INT_RE = re.compile(r"-?\d+")
 _BOOT_KEYS = frozenset({"HOST", "PORT", "DEV", "TZ", "ENV_FILE", "TRUSTED_PROXIES", "AUTH_SECURE_COOKIE", "DATA_DIR"})
 #: Keys the framework owns: an app may never declare them, even without API or MCP.
 _FRAMEWORK_KEYS = frozenset(
-    {"METRICS_RETENTION_DAYS", "API_TOKENS", "RATE_LIMIT", "MCP_AUTH_TOKENS", "MCP_RATE_LIMIT", "MCP_MAX_CONCURRENT"}
+    {
+        "LOG_LEVEL",
+        "UI_RATE_LIMIT",
+        "METRICS_RETENTION_DAYS",
+        "API_TOKENS",
+        "RATE_LIMIT",
+        "MCP_AUTH_TOKENS",
+        "MCP_RATE_LIMIT",
+        "MCP_MAX_CONCURRENT",
+    }
 )
 
 
@@ -139,13 +148,33 @@ def resolve_keys(
             raise ValueError(f"duplicate config key: {k.key}")
         seen.add(k.key)
     keys = list(app_keys)
+    keys.append(
+        ConfigKey.text(
+            "LOG_LEVEL",
+            "Livello di log",
+            default="INFO",
+            help=(
+                "DEBUG, INFO, WARN o ERROR. Applicato entro 5 secondi; un valore non valido mantiene il livello attuale"
+            ),
+        )
+    )
     retention = metrics_retention_field()
     keys.append(ConfigKey.number("METRICS_RETENTION_DAYS", retention.label, default="30", help=retention.help))
+    keys.append(
+        ConfigKey.text(
+            "UI_RATE_LIMIT",
+            "Rate limit UI",
+            default="60/minute",
+            help="Per IP sulle azioni (POST) di /ui/* (es. 60/minute)",
+        )
+    )
     if api_rate_limit is not None:
         tokens = api_tokens_field(api_scope)
         keys.append(ConfigKey.secret("API_TOKENS", tokens.label, help=tokens.help))
         keys.append(
-            ConfigKey.text("RATE_LIMIT", "Rate limit API", default=api_rate_limit, help="Per IP, es. 60/minute")
+            ConfigKey.text(
+                "RATE_LIMIT", "Rate limit API", default=api_rate_limit, help=f"Per IP su {api_scope} (es. 60/minute)"
+            )
         )
     if mcp:
         keys.extend(_mcp_keys())

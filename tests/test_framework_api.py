@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -224,7 +226,7 @@ def test_over_the_limit_answers_429_also_with_a_wrong_token(tmp_path: Path, monk
         assert len(_records(running)) == 4
 
 
-def test_blank_and_unparseable_rate_limit_let_requests_through(
+def test_unparseable_rate_limit_lets_requests_through(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     with _serving(tmp_path, monkeypatch, info=ApiInfo("/api/v1", rate_limit="1/minute")) as (client, running):
@@ -232,8 +234,23 @@ def test_blank_and_unparseable_rate_limit_let_requests_through(
         with caplog.at_level(logging.WARNING, logger="redberry_webkit.framework.api"):
             assert [client.get("/api/v1/ping", headers=AUTH).status_code for _ in range(3)] == [200, 200, 200]
         assert len([r for r in caplog.records if "not parseable" in r.getMessage()]) == 1
-        running._web.config.update_many({"RATE_LIMIT": ""})
-        assert [client.get("/api/v1/ping", headers=AUTH).status_code for _ in range(3)] == [200, 200, 200]
+        # A blank value in the file means the declared default (1/minute here), not "no limit".
+        path = running._web.config._env_path
+        kept = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("RATE_LIMIT=")]
+        path.write_text("\n".join([*kept, "RATE_LIMIT="]) + "\n", encoding="utf-8")
+        os.utime(path, (time.time() + 10, time.time() + 10))
+        running._web.config.reload_if_stale()
+        assert [client.get("/api/v1/ping", headers=AUTH).status_code for _ in range(3)] == [200, 429, 429]
+
+
+def test_zero_rate_limit_means_no_limit_like_an_unparseable_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with _serving(tmp_path, monkeypatch, info=ApiInfo("/api/v1", rate_limit="1/minute")) as (client, running):
+        running._web.config.update_many({"RATE_LIMIT": "0/minute"})
+        with caplog.at_level(logging.WARNING, logger="redberry_webkit.framework.api"):
+            assert [client.get("/api/v1/ping", headers=AUTH).status_code for _ in range(3)] == [200, 200, 200]
+        assert len([r for r in caplog.records if "not parseable" in r.getMessage()]) == 1
 
 
 def test_invalid_json_without_token_is_401_not_422(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

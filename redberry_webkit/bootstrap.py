@@ -31,9 +31,11 @@ import uvicorn
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
+from limits.storage import MemoryStorage
+from limits.strategies import FixedWindowRateLimiter
 from markupsafe import Markup
 from pydantic import ValidationError
 from slowapi import Limiter
@@ -49,6 +51,7 @@ from .env_resolver import resolve_env_path
 from .logging_utils import CredentialFilter
 from .metrics import MetricsStore
 from .origin_check import is_same_origin
+from .rate_limit import parse_rate_limit
 from .timezone_utils import resolve_timezone
 from .web import (
     ASSET_CACHE_CONTROL,
@@ -89,6 +92,27 @@ TOKEN_TTL_S = 7 * 24 * 3600
 
 _BEARER = HTTPBearer(auto_error=False)
 _RATE_LIMIT_RE = re.compile(r"^\d+/(second|minute|hour|day)$")
+_LOG_LEVELS: dict[str, int] = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARN": logging.WARNING,
+    "ERROR": logging.ERROR,
+}
+
+
+def _usable_rate_limit(value: str) -> bool:
+    """True for `N/unit` with a non-zero N that `parse_rate_limit` accepts."""
+    if not _RATE_LIMIT_RE.fullmatch(value):
+        return False
+    try:
+        parse_rate_limit(value)
+    except ValueError:
+        return False
+    return True
+
+
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+UI_RATE_LIMITED_TEXT = "Troppe richieste, riprova tra poco"
 
 
 @dataclass
@@ -217,6 +241,10 @@ class WebApp:
         self.trusted_proxies = {ip.strip() for ip in os.getenv("TRUSTED_PROXIES", "127.0.0.1").split(",") if ip.strip()}
         self.force_secure_cookie = os.getenv("AUTH_SECURE_COOKIE", "0").strip().lower() in ("1", "true", "yes")
         self.display_tz = resolve_timezone(os.getenv("TZ", "UTC"))
+        self.env_path = env_path
+        self._bad_log_level: str | None = None
+        self._bad_ui_rate_limit: str | None = None
+        self._ui_limiter = FixedWindowRateLimiter(MemoryStorage())
         self.login_max_concurrent = LOGIN_MAX_CONCURRENT
         self.login_verify_timeout_s: float = LOGIN_VERIFY_TIMEOUT_S
         self.login_slot_wait_s: float = LOGIN_SLOT_WAIT_S
@@ -227,6 +255,7 @@ class WebApp:
             secret_keys=set(SKELETON_SECRET_KEYS) | spec.secret_keys,
             env_path=env_path,
         )
+        self._apply_log_level()
         self.auth = AuthManager(
             auth_file=self.data_dir / "auth.json", cookie_name=f"{spec.slug}_session", token_ttl=TOKEN_TTL_S
         )
@@ -290,6 +319,47 @@ class WebApp:
         self.limiter._check_request_limit(request, request.scope["endpoint"], False)
         request.state._rate_limiting_complete = True
 
+    def setting(self, key: str) -> str:
+        """The stored value of `key`, or its declared default when the .env holds it blank ("" if none)."""
+        return self.config.get(key, "").strip() or self.spec.config_defaults.get(key, "")
+
+    def _apply_log_level(self) -> None:
+        """Set the root logger to `LOG_LEVEL`; an invalid value is warned once and keeps the current level."""
+        raw = self.setting("LOG_LEVEL").upper()
+        if not raw:
+            return
+        level = _LOG_LEVELS.get(raw)
+        if level is None:
+            if raw != self._bad_log_level:
+                self._bad_log_level = raw
+                logger.warning("invalid LOG_LEVEL %r, keeping the current level", raw)
+            return
+        root = logging.getLogger()
+        if root.level != level:
+            root.setLevel(level)
+            logger.info("log level set to %s", raw)
+
+    def _ui_rate_refusal(self, request: Request) -> Response | None:
+        """The 429 answer when the client is over `UI_RATE_LIMIT` on a POST-like action; blank = default, bad = none."""
+        if request.method in _SAFE_METHODS:
+            return None
+        raw = self.setting("UI_RATE_LIMIT")
+        if not raw:
+            return None
+        try:
+            item = parse_rate_limit(raw)
+        except ValueError:
+            if raw != self._bad_ui_rate_limit:
+                self._bad_ui_rate_limit = raw
+                logger.warning("UI_RATE_LIMIT %r is not parseable; the UI is not rate limited", raw)
+            return None
+        ip = self._client_ip(request)
+        if self._ui_limiter.hit(item, ip):
+            return None
+        reset = self._ui_limiter.get_window_stats(item, ip).reset_time
+        retry_after = max(1, int(reset - time.time()) + 1)
+        return PlainTextResponse(UI_RATE_LIMITED_TEXT, status_code=429, headers={"Retry-After": str(retry_after)})
+
     def _api_tokens(self) -> set[str]:
         """The configured API tokens (comma-split, stripped); empty when API_TOKENS holds no valid token."""
         raw = self.config.get("API_TOKENS", "")
@@ -326,7 +396,7 @@ class WebApp:
         if self._api_tokens():
             return Markup("")
         return Markup(
-            '<div class="wk-banner warn"><code>API_TOKENS</code> non configurato: API chiuse, ogni richiesta '
+            '<div class="wk-banner warn"><code>API_TOKENS</code> non configurato: API chiuse, ogni chiamata '
             'riceve 503 (<code>{}</code>). Imposta almeno un token in <a href="/ui/config">Impostazioni</a>.</div>'
         ).format(scope)
 
@@ -379,6 +449,7 @@ class WebApp:
             if failures >= CONFIG_RELOAD_ERROR_AFTER:
                 logger.info("config reload recovered after %d failures", failures)
             failures = 0
+            self._apply_log_level()
 
     async def _metrics_purge_loop(self, interval_s: float) -> None:
         # Purge first, then sleep: an app restarted more often than interval_s still bounds its metrics.db.
@@ -427,6 +498,9 @@ class WebApp:
             return await call_next(request)
         if path == UI_PREFIX or path.startswith(UI_PREFIX + "/"):
             if self.auth.verify_token(request.cookies.get(self.auth.cookie_name, "")):
+                refusal = self._ui_rate_refusal(request)
+                if refusal is not None:
+                    return refusal
                 return await call_next(request)
             if request.headers.get("HX-Request") == "true":
                 # htmx swap: a 302 would fetch /login and inject it inside the fragment;
@@ -476,8 +550,10 @@ class WebApp:
             return f"Intervallo auto-refresh non valido (minimo {REFRESH_INTERVAL_MIN_S}s)"
         if "METRICS_RETENTION_DAYS" in updates and int(updates["METRICS_RETENTION_DAYS"]) < 1:
             return "Retention metriche non valida (minimo 1 giorno)"
-        if "RATE_LIMIT" in updates and not _RATE_LIMIT_RE.match(updates["RATE_LIMIT"]):
-            return "Rate limit non valido (formato atteso: 20/minute)"
+        for key in ("RATE_LIMIT", "UI_RATE_LIMIT", "MCP_RATE_LIMIT"):
+            value = updates.get(key, "").strip()
+            if key in updates and value and not _usable_rate_limit(value):
+                return "Rate limit non valido (formato atteso: 20/minute)"
         if self.spec.validate_config is not None:
             return self.spec.validate_config(updates)
         return None
@@ -535,8 +611,14 @@ class WebApp:
             problem = error or _clear_conflict(fields, updates, clears) or self._validate_config(updates)
             if problem:
                 return self._render_config(problem, ok=False, status_code=422)
-            self.config.update_many(updates)
-            self.config.clear_keys(clears)
+            try:
+                self.config.update_many(updates)
+                self.config.clear_keys(clears)
+            except OSError:
+                logger.error("could not write %s, settings not saved", self.env_path, exc_info=True)
+                message = f"Impostazioni non salvate: {self.env_path.name} non è scrivibile (vedi log)"
+                return self._render_config(message, ok=False, status_code=409)
+            self._apply_log_level()
             return RedirectResponse(url=f"{UI_PREFIX}/config?result=ok", status_code=303)
 
         return router

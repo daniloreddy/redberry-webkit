@@ -153,13 +153,14 @@ def test_rate_limit_applies_before_bearer(client: TestClient, web: WebApp) -> No
     assert int(limited.headers["retry-after"]) >= 1
 
 
-def test_unparseable_rate_limit_uses_the_default(
-    client: TestClient, web: WebApp, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("bad", ["not-a-limit", "0/minute"])
+def test_unparseable_or_zero_rate_limit_uses_the_default(
+    client: TestClient, web: WebApp, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, bad: str
 ) -> None:
     # Freeze the fixed-window clock (limits.storage.memory.time.time exists in the installed package)
     # so the 60-call window cannot roll over mid-test.
     monkeypatch.setattr("limits.storage.memory.time.time", lambda: 1_000_000.0)
-    web.config.update_many({"MCP_RATE_LIMIT": "not-a-limit"})
+    web.config.update_many({"MCP_RATE_LIMIT": bad})
     wrong = {"Authorization": "Bearer nope"}
     with caplog.at_level(logging.WARNING, logger="redberry_webkit.mcp"):
         assert [rpc(client, "tools/list", auth=wrong).status_code for _ in range(60)] == [401] * 60

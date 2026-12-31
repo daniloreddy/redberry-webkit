@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from typing import Final
 
 import anyio
-from limits import parse
 from limits.storage import MemoryStorage
 from limits.strategies import FixedWindowRateLimiter
 from starlette.datastructures import Headers
@@ -20,6 +19,7 @@ from ..auth import client_ip, verify_api_token
 from ..body_limit import DEFAULT_MAX_BODY_BYTES
 from ..bootstrap import _RATE_LIMIT_RE, WebApp
 from ..metrics import MetricsRecord
+from ..rate_limit import parse_rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -134,12 +134,12 @@ class ApiGuard:
             await record()
 
     def _rate_refusal(self, ip: str) -> JSONResponse | None:
-        """The 429 answer when `ip` is over `RATE_LIMIT`; blank or unparseable = no limit."""
-        raw = self._web.config.get("RATE_LIMIT", "").strip()
+        """The 429 answer when `ip` is over `RATE_LIMIT`; blank means the declared default, unparseable = no limit."""
+        raw = self._web.setting("RATE_LIMIT")
         if not raw:
             return None
         try:
-            item = parse(raw)
+            item = parse_rate_limit(raw)
         except ValueError:
             if raw not in self._bad_rate_limits:
                 self._bad_rate_limits.add(raw)

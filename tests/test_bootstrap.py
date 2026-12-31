@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading
@@ -7,6 +8,7 @@ import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import Depends, Request, Response
@@ -761,3 +763,201 @@ def test_add_background_runs_for_the_app_lifetime(web: WebApp) -> None:
         assert c.get("/health").status_code == 200
         assert state["started"]
     assert state["cancelled"]
+
+
+@pytest.fixture
+def root_level() -> Iterator[None]:
+    root = logging.getLogger()
+    saved = root.level
+    yield
+    root.setLevel(saved)
+
+
+def _common_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str, defaults: dict[str, str]) -> WebApp:
+    env_file = tmp_path / ".env"
+    env_file.write_text(env, encoding="utf-8")
+    monkeypatch.setenv("ENV_FILE", str(env_file))
+    monkeypatch.delenv("DEV", raising=False)
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    (tmp_path / "static").mkdir(exist_ok=True)
+    spec = AppSpec(
+        name="Probe App",
+        slug="probe_app",
+        project_root=tmp_path,
+        nav_items=[NavItem("Dashboard", "/ui/", icon("home"))],
+        config_fields=[ConfigField("LOG_LEVEL", "Livello di log"), ConfigField("UI_RATE_LIMIT", "Rate limit UI")],
+        config_defaults={"LOG_LEVEL": "INFO", **defaults},
+    )
+    return create_app(spec)
+
+
+def _touch_env(web: WebApp, text: str) -> None:
+    path = web.config._env_path
+    path.write_text(text, encoding="utf-8")
+    future = time.time() + 10
+    os.utime(path, (future, future))
+    web.config.reload_if_stale()
+
+
+def _post_config(client: TestClient, data: dict[str, str]) -> Any:
+    return client.post("/ui/config", data=data, follow_redirects=False)
+
+
+async def _one_reload_pass(web: WebApp) -> None:
+    task = asyncio.create_task(web._config_reload_loop(0))
+    await asyncio.sleep(0.05)
+    task.cancel()
+
+
+def test_log_level_is_applied_at_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_level: None) -> None:
+    _common_web(tmp_path, monkeypatch, "LOG_LEVEL=ERROR\n", {})
+    assert logging.getLogger().level == logging.ERROR
+
+
+def test_log_level_follows_a_reload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_level: None) -> None:
+    web = _common_web(tmp_path, monkeypatch, "LOG_LEVEL=INFO\n", {})
+    _touch_env(web, "LOG_LEVEL=DEBUG\n")
+    asyncio.run(_one_reload_pass(web))
+    assert logging.getLogger().level == logging.DEBUG
+
+
+def test_log_level_warn_is_accepted_and_invalid_keeps_the_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_level: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    web = _common_web(tmp_path, monkeypatch, "LOG_LEVEL=WARN\n", {})
+    assert logging.getLogger().level == logging.WARNING
+    _touch_env(web, "LOG_LEVEL=LOUD\n")
+    with caplog.at_level(logging.WARNING, logger="redberry_webkit.bootstrap"):
+        asyncio.run(_one_reload_pass(web))
+        web._apply_log_level()
+    assert logging.getLogger().level == logging.WARNING
+    assert len([r for r in caplog.records if "invalid LOG_LEVEL" in r.getMessage()]) == 1
+
+
+def test_log_level_saved_on_the_config_page_applies_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_level: None
+) -> None:
+    web = _common_web(tmp_path, monkeypatch, "", {})
+    with TestClient(web.app, headers=SAME_ORIGIN) as client:
+        _login(client, web)
+        assert _post_config(client, {"LOG_LEVEL": "ERROR"}).status_code == 303
+    assert logging.getLogger().level == logging.ERROR
+
+
+def test_ui_post_over_the_limit_is_429_with_retry_after_while_get_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = _common_web(tmp_path, monkeypatch, "UI_RATE_LIMIT=2/minute\n", {})
+    with TestClient(web.app, headers=SAME_ORIGIN) as client:
+        _login(client, web)
+        assert [_post_config(client, {"LOG_LEVEL": "INFO"}).status_code for _ in range(2)] == [303, 303]
+        refused = _post_config(client, {"LOG_LEVEL": "INFO"})
+        assert refused.status_code == 429
+        assert refused.text == "Troppe richieste, riprova tra poco"
+        assert int(refused.headers["Retry-After"]) >= 1
+        assert client.get("/ui/config").status_code == 200
+
+
+def test_blank_ui_rate_limit_in_the_file_is_the_declared_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = _common_web(tmp_path, monkeypatch, "UI_RATE_LIMIT=60/minute\n", {"UI_RATE_LIMIT": "2/minute"})
+    _touch_env(web, "UI_RATE_LIMIT=\n")
+    with TestClient(web.app, headers=SAME_ORIGIN) as client:
+        _login(client, web)
+        assert [_post_config(client, {"LOG_LEVEL": "INFO"}).status_code for _ in range(2)] == [303, 303]
+        assert _post_config(client, {"LOG_LEVEL": "INFO"}).status_code == 429
+
+
+def test_unparseable_ui_rate_limit_in_the_file_means_no_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    web = _common_web(tmp_path, monkeypatch, "UI_RATE_LIMIT=often\n", {"UI_RATE_LIMIT": "2/minute"})
+    with TestClient(web.app, headers=SAME_ORIGIN) as client, caplog.at_level(logging.WARNING):
+        _login(client, web)
+        assert [_post_config(client, {"LOG_LEVEL": "INFO"}).status_code for _ in range(4)] == [303] * 4
+    assert len([r for r in caplog.records if "UI_RATE_LIMIT" in r.getMessage()]) == 1
+
+
+def test_unparseable_ui_rate_limit_saved_on_the_config_page_is_422(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = _common_web(tmp_path, monkeypatch, "", {})
+    with TestClient(web.app, headers=SAME_ORIGIN) as client:
+        _login(client, web)
+        response = _post_config(client, {"UI_RATE_LIMIT": "often"})
+        assert response.status_code == 422
+        assert "Rate limit non valido (formato atteso: 20/minute)" in response.text
+    assert web.config.get("UI_RATE_LIMIT", "") == ""
+
+
+@pytest.mark.parametrize("key", ["RATE_LIMIT", "UI_RATE_LIMIT", "MCP_RATE_LIMIT"])
+@pytest.mark.parametrize("value", ["0/minute", "00/minute"])
+def test_zero_rate_limit_is_refused_on_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, value: str
+) -> None:
+    web = _common_web(tmp_path, monkeypatch, "", {})
+    assert web._validate_config({key: value}) == "Rate limit non valido (formato atteso: 20/minute)"
+
+
+def test_zero_ui_rate_limit_saved_on_the_config_page_is_422(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    web = _common_web(tmp_path, monkeypatch, "UI_RATE_LIMIT=2/minute\n", {"UI_RATE_LIMIT": "2/minute"})
+    with TestClient(web.app, headers=SAME_ORIGIN) as client:
+        _login(client, web)
+        assert _post_config(client, {"UI_RATE_LIMIT": "0/minute"}).status_code == 422
+    assert web.config.get("UI_RATE_LIMIT", "") == "2/minute"
+
+
+def test_zero_ui_rate_limit_in_the_file_means_no_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    web = _common_web(tmp_path, monkeypatch, "UI_RATE_LIMIT=0/minute\n", {"UI_RATE_LIMIT": "2/minute"})
+    with TestClient(web.app, headers=SAME_ORIGIN) as client, caplog.at_level(logging.WARNING):
+        _login(client, web)
+        assert [_post_config(client, {"LOG_LEVEL": "INFO"}).status_code for _ in range(4)] == [303] * 4
+        assert client.get("/ui/config").status_code == 200
+    assert len([r for r in caplog.records if "UI_RATE_LIMIT" in r.getMessage()]) == 1
+
+
+def test_unparseable_mcp_rate_limit_is_refused_on_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    web = _common_web(tmp_path, monkeypatch, "", {})
+    assert web._validate_config({"MCP_RATE_LIMIT": "often"}) == "Rate limit non valido (formato atteso: 20/minute)"
+    assert web._validate_config({"MCP_RATE_LIMIT": "30/minute"}) is None
+
+
+def test_app_spec_without_log_level_keeps_the_level_the_app_chose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_level: None
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("ENV_FILE", str(env_file))
+    web = create_app(_spec(tmp_path))
+    assert web.setting("LOG_LEVEL") == ""
+    logging.getLogger().setLevel(logging.WARNING)
+    _touch_env(web, "OTHER=1\n")
+    asyncio.run(_one_reload_pass(web))
+    assert logging.getLogger().level == logging.WARNING
+
+
+def test_write_error_answers_409_and_keeps_memory_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_level: None
+) -> None:
+    web = _common_web(tmp_path, monkeypatch, "LOG_LEVEL=INFO\n", {})
+
+    def unwritable(updates: dict[str, str]) -> None:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(web.config, "update_many", unwritable)
+    with TestClient(web.app, headers=SAME_ORIGIN) as client:
+        _login(client, web)
+        response = _post_config(client, {"LOG_LEVEL": "ERROR"})
+    assert response.status_code == 409
+    assert "Impostazioni non salvate: .env non è scrivibile (vedi log)" in response.text
+    assert web.config.get("LOG_LEVEL") == "INFO"
+    assert logging.getLogger().level == logging.INFO
+
+
+def test_app_spec_without_the_common_keys_is_unchanged(client: TestClient, web: WebApp, root_level: None) -> None:
+    _login(client, web)
+    assert logging.getLogger().level == logging.INFO
+    assert [_post_config(client, {"REFRESH_INTERVAL": "5"}).status_code for _ in range(10)] == [303] * 10

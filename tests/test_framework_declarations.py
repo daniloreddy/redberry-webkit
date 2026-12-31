@@ -98,25 +98,37 @@ def test_resolve_keys_refuses_framework_keys_even_without_api_or_mcp(key: str) -
         resolve_keys([ConfigKey.text(key, "L")])
 
 
-def test_resolve_keys_appends_metrics_retention() -> None:
+def test_resolve_keys_appends_the_common_keys() -> None:
     keys = resolve_keys([ConfigKey.text("MY_KEY", "L")])
-    assert [k.key for k in keys] == ["MY_KEY", "METRICS_RETENTION_DAYS"]
-    retention = keys[1]
+    assert [k.key for k in keys] == ["MY_KEY", "LOG_LEVEL", "METRICS_RETENTION_DAYS", "UI_RATE_LIMIT"]
+    by_key = {k.key: k for k in keys}
+    assert by_key["LOG_LEVEL"].default == "INFO"
+    assert by_key["LOG_LEVEL"].label == "Livello di log"
+    assert by_key["UI_RATE_LIMIT"].default == "60/minute"
+    assert by_key["UI_RATE_LIMIT"].label == "Rate limit UI"
+    assert by_key["UI_RATE_LIMIT"].help == "Per IP sulle azioni (POST) di /ui/* (es. 60/minute)"
+    retention = by_key["METRICS_RETENTION_DAYS"]
     assert retention.type is FieldType.NUMBER
     assert retention.default == "30"
-    assert retention.label == "Retention metriche (giorni)"
-    assert retention.help == "Minimo 1 giorno"
+    assert retention.label == "Conservazione metriche (giorni)"
+    assert retention.help == "Minimo 1 giorno. Le richieste più vecchie vengono cancellate (controllo ogni 6 ore)"
+
+
+@pytest.mark.parametrize("key", ["LOG_LEVEL", "UI_RATE_LIMIT"])
+def test_resolve_keys_refuses_the_common_keys_declared_by_the_app(key: str) -> None:
+    with pytest.raises(ValueError, match=key):
+        resolve_keys([ConfigKey.text(key, "L")])
 
 
 def test_resolve_keys_without_api_has_no_api_keys() -> None:
     keys = resolve_keys([])
-    assert [k.key for k in keys] == ["METRICS_RETENTION_DAYS"]
+    assert [k.key for k in keys] == ["LOG_LEVEL", "METRICS_RETENTION_DAYS", "UI_RATE_LIMIT"]
 
 
 def test_resolve_keys_adds_the_api_keys_with_the_given_rate_limit() -> None:
     keys = resolve_keys([], api_rate_limit="60/minute", api_scope="/v1/*")
-    assert [k.key for k in keys] == ["METRICS_RETENTION_DAYS", "API_TOKENS", "RATE_LIMIT"]
-    tokens, rate = keys[1], keys[2]
+    assert [k.key for k in keys] == ["LOG_LEVEL", "METRICS_RETENTION_DAYS", "UI_RATE_LIMIT", "API_TOKENS", "RATE_LIMIT"]
+    tokens, rate = keys[3], keys[4]
     assert tokens.is_secret is True
     assert tokens.default == ""
     assert tokens.label == "API token (Bearer, separati da virgola)"
@@ -124,7 +136,7 @@ def test_resolve_keys_adds_the_api_keys_with_the_given_rate_limit() -> None:
     assert rate.type is FieldType.TEXT
     assert rate.default == "60/minute"
     assert rate.label == "Rate limit API"
-    assert rate.help == "Per IP, es. 60/minute"
+    assert rate.help == "Per IP su /v1/* (es. 60/minute)"
 
 
 def test_derive_defaults_secret_keys_and_fields() -> None:
