@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.25.0
+
+- **Notifications** (new extra `notify`, `httpx`): `redberry_webkit.notify` sends one message to every complete channel,
+  Telegram (bot token + chat id) and email (SMTP host + recipients + sender or user). An app opts in with
+  `WebkitApp.notifications()` returning `NotifyInfo`; it then gets the eight `NOTIFY_*` keys on `/ui/config`, the
+  `Invia notifica di prova` button (`POST /ui/config/notify-test`, behind the login and the origin check) and
+  `ctx.notifier`. A send goes to every channel in parallel within 20 s and succeeds when one channel delivered.
+- **Notify errors exported:** `NotifyError` and `NoChannelsError` (the latter a subclass of the former) are importable from
+  `redberry_webkit.framework`, so an app can catch the failures of `ctx.notifier.notify()` without the `notify` internals.
+  They live in `redberry_webkit.notify_errors`, which needs no optional import; `redberry_webkit.notify` re-exports them.
+- **Email:** port 465 is implicit TLS, otherwise STARTTLS when offered; the certificate is always checked. A user name is
+  sent only over TLS: without it the send fails before the login. Without a user, a server without TLS is accepted.
+- **MCP aligned with redberry-webkit-j:** `McpInfo` gains `path` (default `/mcp`; `/ui`, `/auth`, `/login`, `/static`,
+  `/health` and the API prefix are refused), `rate_limit` (default `60/minute`) and `max_concurrent` (default `8`). The
+  declared defaults apply when `.env` holds an invalid value, warned once. A blank value means the default.
+- **MCP metrics:** every request to the endpoint writes one metrics row with `kind` `mcp` (API rows get `api`), without
+  the Authorization header and the body. Refused requests (429, 401, 503) are recorded too.
+- **MCP tools are required:** an app whose `build_server` registers no tool refuses to start.
+- **Config page order:** the MCP keys come before the API keys.
+- **Example app:** the `notify` button test, a `notifications()` declaration and the read-only MCP tool
+  `example_items_list` at `/mcp`; the new keys are in `.env.example`.
+- **Install pin:** `README.md` shows `v0.25.0`.
+
+### Breaking
+
+- The eight `NOTIFY_*` names are reserved by the framework: an app that declares one is refused at startup.
+- An `McpInfo` whose `build_server` registers no tool refuses to start (it used to start and answer with no tools).
+- Direct `mount_mcp` users: every request to the endpoint now also writes a metrics row (`kind` `mcp`). An app that
+  records its own MCP rows must drop one of the two. `McpGuard(...)` takes the metrics store as its third argument.
+- `bootstrap.BODY_LIMIT_EXEMPT_PATHS` is gone: use `WebApp.body_limit_exempt`, a set of exact paths (not prefixes), per app.
+- New extra `notify`: install `redberry-webkit[app,notify]` to use notifications; `mcp` still needs `[app,mcp]`.
+
 ## v0.24.0
 
 - **`LOG_LEVEL`** (default `INFO`): the root log level, read from `.env` and applied within 5 seconds. An invalid value keeps
