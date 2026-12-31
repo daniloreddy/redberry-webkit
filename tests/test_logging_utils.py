@@ -45,6 +45,12 @@ def test_redact_secret_suffix_of_snake_case_identifier() -> None:
     assert redact("my_secret=abc123") == "my_secret=***"
 
 
+def test_redact_telegram_bot_path() -> None:
+    # httpx logs the full request URL at INFO; the bot token sits in the path.
+    line = 'HTTP Request: POST https://api.telegram.org/bot123456:ABC-def_9/sendMessage "HTTP/1.1 200 OK"'
+    assert redact(line) == 'HTTP Request: POST https://api.telegram.org/bot***/sendMessage "HTTP/1.1 200 OK"'
+
+
 def test_redact_plural_api_tokens() -> None:
     # API_TOKENS (plural) is this ecosystem's own config key name.
     assert redact("API_TOKENS=abc123def456") == "API_TOKENS=***"

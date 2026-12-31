@@ -23,6 +23,10 @@ app = [
     "python-multipart>=0.0.9",
     "slowapi>=0.1.9",
 ]
+# redberry_webkit.notify (Telegram and email): HTTP client for the Telegram Bot API.
+notify = [
+    "httpx>=0.27.0",
+]
 # redberry_webkit.mcp (in-process MCP server at /mcp): also needs the `app` extra.
 mcp = [
     "mcp>=2.3.0",

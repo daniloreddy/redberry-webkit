@@ -29,6 +29,8 @@ _PATTERNS = [
     _kv_pattern(r"(?:passwords?|secrets?|api[_-]?token|auth[_-]?token|token)"),
 ]
 _BEARER_PATTERN = re.compile(r'(?i)(authorization["\']?\s*[:=]?\s*bearer\s+)([^\s"\']+)')
+# Telegram Bot API path `/bot<digits>:<token>/`: httpx logs the full URL at INFO, token included.
+_BOT_PATH_PATTERN = re.compile(r"(/bot)\d+:[^\s/\"']+")
 
 
 def _quote_preserving_sub(match: re.Match[str]) -> str:
@@ -47,7 +49,7 @@ def redact(text: str) -> str:
     for pattern in _PATTERNS:
         redacted = pattern.sub(_quote_preserving_sub, redacted)
     redacted = _BEARER_PATTERN.sub(lambda m: f"{m.group(1)}{_REDACTED}", redacted)
-    return redacted
+    return _BOT_PATH_PATTERN.sub(lambda m: f"{m.group(1)}{_REDACTED}", redacted)
 
 
 _traceback_formatter = logging.Formatter()
