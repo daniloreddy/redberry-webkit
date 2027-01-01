@@ -46,6 +46,8 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import RequestResponseEndpoint
+from starlette.staticfiles import PathLike
+from starlette.types import Scope
 
 from .auth import AuthFileError, AuthManager, client_ip, is_secure_context, purge_loop
 from .auth import verify_api_token as verify_bearer_token
@@ -129,6 +131,21 @@ def _usable_rate_limit(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+class _NoCacheStaticFiles(StaticFiles):
+    """StaticFiles that answers with `Cache-Control: no-cache`, so the browser revalidates every request (304 too)."""
+
+    def file_response(
+        self,
+        full_path: PathLike,
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        response = super().file_response(full_path, stat_result, scope, status_code=status_code)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -346,8 +363,8 @@ class WebApp:
         self.app.include_router(self._build_router())
         for router in spec.routers:
             self.app.include_router(router)
-        self.app.mount(f"{UI_PREFIX}/_assets", StaticFiles(directory=STATIC_DIR), name="webkit-assets")
-        self.app.mount(f"{UI_PREFIX}/_static", StaticFiles(directory=static_dir), name="static")
+        self.app.mount(f"{UI_PREFIX}/_assets", _NoCacheStaticFiles(directory=STATIC_DIR), name="webkit-assets")
+        self.app.mount(f"{UI_PREFIX}/_static", _NoCacheStaticFiles(directory=static_dir), name="static")
 
     # --- shared helpers -------------------------------------------------------------------------
 

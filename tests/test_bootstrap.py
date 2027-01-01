@@ -595,6 +595,39 @@ def test_project_static_dir_is_mounted(tmp_path: Path, monkeypatch: pytest.Monke
         assert c.get("/ui/_static/app.css").status_code == 200
 
 
+def test_static_assets_are_revalidated_by_the_browser(client: TestClient) -> None:
+    response = client.get("/ui/_assets/app.css")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["etag"]
+    etag = response.headers["etag"]
+    again = client.get("/ui/_assets/app.css", headers={"If-None-Match": etag})
+    assert again.status_code == 304
+    assert again.headers["cache-control"] == "no-cache"
+
+
+def test_project_static_dir_is_revalidated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENV_FILE", str(tmp_path / ".env"))
+    (tmp_path / "static").mkdir()
+    (tmp_path / "static" / "app.css").write_text("body{}", encoding="utf-8")
+    w = create_app(_spec(tmp_path))
+    with TestClient(w.app) as c:
+        response = c.get("/ui/_static/app.css")
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache"
+        assert response.headers["etag"]
+        again = c.get("/ui/_static/app.css", headers={"If-None-Match": response.headers["etag"]})
+        assert again.status_code == 304
+        assert again.headers["cache-control"] == "no-cache"
+
+
+def test_favicon_keeps_public_max_age(client: TestClient, web: WebApp) -> None:
+    web.layout.favicon = b"<svg xmlns='http://www.w3.org/2000/svg'/>"
+    response = client.get("/ui/_assets/favicon")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "public, max-age=86400"
+
+
 def test_add_startup_runs_sync_and_async_hooks_in_order_before_background(web: WebApp) -> None:
     calls: list[str] = []
 

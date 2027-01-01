@@ -24,6 +24,9 @@
 - **404 and 405 answer in lower case:** `not found` and `method not allowed`, like the Go and Java ports; a custom detail is untouched.
 - **`AppInfo.token_ttl`:** the app declares the session duration (JWT and cookie, default 7 days); `AppSpec.token_ttl_s` carries it to
   the auth manager.
+- **Static assets are revalidated by the browser:** files under `/ui/_assets/` and `/ui/_static/` are sent with
+  `Cache-Control: no-cache` (as in Go): the browser asks the server every time, and a matching `ETag` answers 304 with the same header.
+  Favicon and logo keep `public, max-age=86400`: they are separate routes.
 - **Install pin:** `README.md` shows `v0.26.0`.
 
 ### Breaking
