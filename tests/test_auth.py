@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from redberry_webkit.auth import AuthManager, client_ip, is_secure_context, verify_api_token
+from redberry_webkit.auth import AuthFileError, AuthManager, client_ip, is_secure_context, verify_api_token
 
 
 @pytest.fixture
@@ -98,14 +98,25 @@ def test_verify_api_token() -> None:
     assert verify_api_token("abc123", tokens) is False
 
 
-def test_is_secure_context_from_header() -> None:
-    assert is_secure_context({"x-forwarded-proto": "https"}) is True
-    assert is_secure_context({}) is False
+def test_is_secure_context_trusted_proxy_header() -> None:
+    trusted = {"10.0.0.1"}
+    assert is_secure_context({"x-forwarded-proto": "https"}, "10.0.0.1", trusted, False) is True
 
 
-def test_is_secure_context_from_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AUTH_SECURE_COOKIE", "1")
-    assert is_secure_context({}) is True
+def test_is_secure_context_untrusted_peer_header_ignored() -> None:
+    trusted = {"10.0.0.1"}
+    assert is_secure_context({"x-forwarded-proto": "https"}, "1.2.3.4", trusted, False) is False
+
+
+def test_is_secure_context_trusted_http_overrides_secure_connection() -> None:
+    trusted = {"10.0.0.1"}
+    assert is_secure_context({"x-forwarded-proto": "http"}, "10.0.0.1", trusted, True) is False
+
+
+def test_is_secure_context_falls_back_to_connection() -> None:
+    trusted = {"10.0.0.1"}
+    assert is_secure_context({}, "10.0.0.1", trusted, True) is True
+    assert is_secure_context({}, "1.2.3.4", trusted, False) is False
 
 
 def test_client_ip_trusts_only_known_proxies() -> None:
@@ -282,3 +293,62 @@ async def test_purge_loop_purges_expired_blocks_once(auth: AuthManager) -> None:
         await task
 
     assert auth.is_ip_blocked(ip) is False
+
+
+@pytest.mark.parametrize("content", [b"{ not json", b"[]", b"\xff\xfe{"])
+def test_corrupt_auth_file_raises_and_stays_untouched(tmp_path: Path, content: bytes) -> None:
+    auth_file = tmp_path / "auth.json"
+    auth_file.write_bytes(content)
+    with pytest.raises(AuthFileError) as exc_info:
+        AuthManager(auth_file=auth_file, cookie_name="s", token_ttl=3600)
+    message = str(exc_info.value)
+    assert str(auth_file) in message
+    assert "set-password" in message
+    # The corrupt file must be left exactly as it is — never renamed, moved or overwritten.
+    assert auth_file.read_bytes() == content
+    # And no leftover temp/backup files: only auth.json in the directory.
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["auth.json"]
+
+
+def test_missing_secret_is_regenerated_and_saved(tmp_path: Path) -> None:
+    auth_file = tmp_path / "auth.json"
+    first = AuthManager(auth_file=auth_file, cookie_name="s", token_ttl=3600)
+    first.set_password("s3cr3t")
+    # Simulate a hand-edited file: password present, secret key gone.
+    data = json.loads(auth_file.read_text(encoding="utf-8"))
+    del data["secret"]
+    auth_file.write_text(json.dumps(data), encoding="utf-8")
+
+    second = AuthManager(auth_file=auth_file, cookie_name="s", token_ttl=3600)
+    assert second.verify_password("s3cr3t") is True
+    assert second.verify_token(second.create_token()) is True
+    # The regenerated secret is persisted, so the next restart keeps the same one.
+    persisted = json.loads(auth_file.read_text(encoding="utf-8"))
+    assert isinstance(persisted.get("secret"), str) and persisted["secret"]
+
+
+def test_first_start_with_failing_save_still_builds_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _fail_save(self: AuthManager, data: dict[str, Any]) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(AuthManager, "_save", _fail_save)
+    auth = AuthManager(auth_file=tmp_path / "auth.json", cookie_name="s", token_ttl=3600)
+    # Not saved to disk, but the in-memory secret exists, so tokens work.
+    assert auth.verify_token(auth.create_token()) is True
+
+
+def test_set_password_with_failing_save_raises_and_keeps_old_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth_file = tmp_path / "auth.json"
+    auth = AuthManager(auth_file=auth_file, cookie_name="s", token_ttl=3600)
+    auth.set_password("old-password")
+
+    def _fail_save(self: AuthManager, data: dict[str, Any]) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(AuthManager, "_save", _fail_save)
+    with pytest.raises(OSError):
+        auth.set_password("new-password")
+    # The failed save must not have touched the in-memory state: old password still verifies.
+    assert auth.verify_password("old-password") is True

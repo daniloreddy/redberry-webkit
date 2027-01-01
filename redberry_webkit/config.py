@@ -49,7 +49,8 @@ class ConfigManager:
                 self._env_path,
             )
         merged = dict(self._defaults)
-        merged.update({k: v for k, v in dotenv_values(str(self._env_path)).items() if v is not None})
+        # A blank value means "not set" — fall back to the declared default.
+        merged.update({k: v for k, v in dotenv_values(str(self._env_path)).items() if v is not None and v.strip()})
         self._cache = merged
         self._last_mtime = self._env_path.stat().st_mtime if self._env_path.exists() else 0.0
 

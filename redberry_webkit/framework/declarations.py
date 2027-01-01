@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 from redberry_webkit.components.base import check_present, check_text
@@ -43,19 +44,25 @@ _FRAMEWORK_KEYS = frozenset(
 
 @dataclass(frozen=True)
 class AppInfo:
-    """What an app declares about itself: display name, URL slug, project root, footer text and language."""
+    """What an app declares about itself: display name, URL slug, project root, footer text, language, session duration.
+
+    `token_ttl` is the duration of the login session (JWT and cookie), at least one second.
+    """
 
     name: str
     slug: str
     project_root: Path
     footer_right: str = ""
     lang: str = "it"
+    token_ttl: timedelta = timedelta(days=7)
 
     def __post_init__(self) -> None:
         check_text("AppInfo.name", self.name)
         check_present("AppInfo.footer_right", self.footer_right)
         if not _SLUG_RE.fullmatch(self.slug):
             raise ValueError(f"AppInfo.slug must match [a-z][a-z0-9_]*: {self.slug!r}")
+        if self.token_ttl.total_seconds() < 1:
+            raise ValueError("AppInfo.token_ttl must be at least one second")
 
 
 @dataclass(frozen=True)

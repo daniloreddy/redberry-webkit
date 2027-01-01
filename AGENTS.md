@@ -41,7 +41,10 @@ whether this package already covers it.
   `purge_expired_blocks()` also cleans up stale sub-threshold
   `_failed_attempts` entries, not just blocked IPs — otherwise unbounded
   growth for IPs that make a few attempts under the block threshold
-  without ever crossing it.
+  without ever crossing it. A corrupt `auth.json` (undecodable, unparsable or not an object) raises
+  `AuthFileError` and the file is left untouched; a missing `secret` is regenerated. `is_secure_context()` now takes
+  `(headers, client_host, trusted_proxies, connection_secure)`: `X-Forwarded-Proto` counts only from a trusted proxy,
+  otherwise the connection scheme decides — no more `AUTH_SECURE_COOKIE` read inside (the framework forces the flag).
 
 - **`config.py`** — `update_many()`: a key that doesn't match `_KEY_RE` →
   rejected; an empty/whitespace value → silently skipped (a UI save with a
@@ -56,7 +59,8 @@ whether this package already covers it.
   path (see CHANGELOG v0.2.1); rejecting them on top of that broke a
   legitimate use case (a multi-line textarea from a web UI) for no extra
   security gain. Don't reintroduce that rejection without re-reading that
-  changelog entry.
+  changelog entry. `_load()` also treats a blank `.env` value as "not set":
+  the declared default applies (breaking change of 0.26.0).
 
 - **`logging_utils.py`** — `_kv_pattern(key)` also matches snake_case
   suffixes and plurals (`(?:\b|_){key}s?`), not just an exact word
@@ -96,22 +100,7 @@ whether this package already covers it.
   the alignment by hand with `python tools/check_catalogue.py [path of redberry-webkit-j]` (default
   `../redberry-webkit-j`; exit 1 on differences, 2 if a folder is missing; not in CI).
 
-- **`framework/`** — FastAPI wiring of the declared-pages model, the only package an app imports: `WebkitApp`,
-  `build`/`run`, `AppContext`, `PageRequest`, `ConfigKey`, `ApiInfo`, `McpInfo`, `NotifyInfo`, `CustomComponent`, `ui_violations`.
-  It wraps `bootstrap` and `web`, which are **internal**. `source_check` refuses at startup the imports in the app's
-  `app/` folder that go around it: a new public name must be re-exported by `framework/__init__.py`, a new module file
-  must be added to `_FRAMEWORK_MODULES`. `python -m app set-password` (`password.py`, dispatched by `run`) sets the
-  dashboard password; a running app must be restarted. `python -m app generate-token` (`api_token.py`) prints an API
-  token. `DATA_DIR` (boot setting) replaces `data/` for `auth.json`, `metrics.db` and logs. From `_examples/basic` in
-  this repo these commands need `PYTHONPATH` set to the repo root (the library is not installed in the venv).
-  Framework keys, reserved (an app that declares one is refused at startup): `LOG_LEVEL`, `UI_RATE_LIMIT`,
-  `METRICS_RETENTION_DAYS` always; `API_TOKENS`, `RATE_LIMIT` with an `ApiInfo`; `MCP_AUTH_TOKENS`, `MCP_RATE_LIMIT`,
-  `MCP_MAX_CONCURRENT` with an `McpInfo`; the eight `NOTIFY_*` names always (`NOTIFY_TELEGRAM_BOT_TOKEN`,
-  `NOTIFY_TELEGRAM_CHAT_ID`, `NOTIFY_SMTP_HOST`, `NOTIFY_SMTP_PORT`, `NOTIFY_SMTP_USER`, `NOTIFY_SMTP_PASSWORD`,
-  `NOTIFY_SMTP_FROM`, `NOTIFY_SMTP_TO`), their keys shown on `/ui/config` only with a `NotifyInfo`. Order on the page:
-  after `UI_RATE_LIMIT`, then the MCP keys, then the API keys. A blank value in `.env` means the declared default, for
-  every framework key. Notifications add `POST /ui/config/notify-test` (same login and origin gates as `/ui` POSTs).
-  Extras: `[app]` for the framework, `[app,notify]` for notifications (httpx), `[app,mcp]` for MCP.
+- @.claude/docs/framework.md: open when working on the framework package, its public names, reserved keys or CLI commands.
 
 ## Known risks, accepted by design
 
@@ -161,36 +150,7 @@ and passes *after* — see the style of the tests in `test_config.py` for
   Favicon/logo: `WebLayout(favicon=bytes, logo=bytes)` + `asset(name)` (host serves `/ui/_assets/favicon|logo`,
   `ASSET_CACHE_CONTROL`); `detect_image_content_type` = same magic-number set as webkit-go/-j (SVG included).
 
-- **`bootstrap.py`** — internal engine under `framework/` (extra `[app]`: fastapi, uvicorn, python-multipart,
-  slowapi): login routes, auth gate, `/ui/config`, lifespan loops, security headers (`_security_headers`: nosniff +
-  `X-Frame-Options: DENY`, `setdefault` so a route can override) and CLI. Apps never call `create_app(AppSpec(...))`
-  and never copy any of this into their repo.
-  Lifecycle hooks: `add_startup` (fail-fast init, before the background tasks), `add_background` (loops for the
-  app's lifetime), `add_shutdown` (orderly close, reverse order, after the background tasks are cancelled, errors
-  logged and skipped).
-  Metrics retention: the lifespan purges `metrics.db` at startup and every 6 hours (`METRICS_PURGE_INTERVAL_S`),
-  keeping `METRICS_RETENTION_DAYS` days (config, default 30, minimum 1); a failed purge is logged and retried.
-  Projects never call `purge_old` themselves.
-  Error shape: every error leaves as `{"detail": "<message>"}` (FastAPI's own `HTTPException` shape). Webkit
-  registers the handlers that extend it to the cases FastAPI/slowapi render differently: `RequestValidationError`
-  → 422 with one `field: reason` string (`validation_detail`; on a hand-validated pydantic `ValidationError.errors()` pass `strip_request_part=False`),
-  `RateLimitExceeded` → 429, any unhandled exception → 500 `internal server error` (traceback only in the log).
-  Projects raise `HTTPException` and never register their own handlers for these (an OpenAI-compatible API such as
-  cli-agent-bridge, whose clients require `{"error": {...}}`, is the documented exception).
-  Closed APIs: while `API_TOKENS` holds no valid token every protected route answers 503 (`verify_api_token`);
-  there is no option to open the API without tokens, and `open_api_banner`/`api_tokens_field` say the API is
-  closed. Same-origin check: state-changing requests to `/ui` and `/auth/` with neither `Sec-Fetch-Site:
-  same-origin` nor a matching `Origin` are refused 403 by the `_origin_gate` middleware
-  (`origin_check.is_same_origin`, same logic as the Java webkit); `X-Forwarded-Host` counts only from
-  `trusted_proxies`.
-  Body cap: `BodyLimitMiddleware` (`body_limit.py`) raises 413 where the body is read, so the project's own exception
-  handlers shape the answer; `AppSpec.max_body_bytes` is an int or a callable; `/mcp` is exempt (own cap). Order on a
-  protected route: rate limit > token > handler. `verify_api_token` applies the route's `limiter.limit` itself and
-  marks the request as counted (`request.state._rate_limiting_complete`), so the slowapi decorator does not count twice.
-  Behaviour that tests patch lives on `WebApp` attributes (`login_max_concurrent`, `login_verify_timeout_s`,
-  `login_slot_wait_s`, `auth`, `config`, `layout`), read at request time. A login waits at most
-  `login_slot_wait_s` for a check slot (else `?error=limited`); a timed-out check keeps its slot until it really
-  ends. Tests: `tests/test_bootstrap.py`.
+- @.claude/docs/bootstrap.md: open when working on the internal engine (login routes, error handlers, boot, lifespan, body cap).
 
 - **`mcp.py`** — in-process MCP server for a webkit app (extras `[app,mcp]`: mcp >= 2, limits). The project builds its
   own `MCPServer` (tools) and calls `mount_mcp(web, build_server)`; the module owns the transport side that is

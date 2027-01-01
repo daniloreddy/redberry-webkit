@@ -11,11 +11,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import Depends, Request, Response
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
 
-from redberry_webkit.bootstrap import AppSpec, WebApp, body_error_detail, create_app, validation_detail
+from redberry_webkit.bootstrap import AppSpec, WebApp, _boot_port, body_error_detail, create_app, validation_detail
 from redberry_webkit.web import ConfigField, FieldType, NavItem, icon, metrics_retention_field
 
 SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
@@ -165,6 +165,16 @@ def test_login_wrong_password(client: TestClient, web: WebApp) -> None:
     assert "error=invalid" in response.headers["location"]
 
 
+@pytest.mark.parametrize("data", [{"password": ""}, {}])
+def test_login_empty_or_missing_password_redirects_to_login(
+    client: TestClient, web: WebApp, data: dict[str, str]
+) -> None:
+    web.auth.set_password("test-password-123")
+    response = client.post("/auth/login", data=data, follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login?error=invalid"
+
+
 def test_login_without_password_configured(client: TestClient) -> None:
     response = client.post("/auth/login", data={"password": "x"}, follow_redirects=False)
     assert "error=nopassword" in response.headers["location"]
@@ -277,7 +287,44 @@ def test_unhandled_error_is_a_json_500(web: WebApp) -> None:
 def test_http_exception_keeps_fastapi_detail(client: TestClient) -> None:
     response = client.get("/api/v1/missing")
     assert response.status_code == 404
-    assert response.json() == {"detail": "Not Found"}
+    assert response.json() == {"detail": "not found"}
+
+
+def test_unknown_path_outside_ui_is_lower_case_404(client: TestClient) -> None:
+    response = client.get("/no/such/path")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "not found"}
+
+
+def test_unknown_ui_path_with_session_is_lower_case_404(client: TestClient, web: WebApp) -> None:
+    _login(client, web)
+    response = client.get("/ui/nope")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "not found"}
+
+
+def test_missing_file_under_static_is_lower_case_404(client: TestClient) -> None:
+    response = client.get("/ui/_static/nope.css")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "not found"}
+
+
+def test_wrong_method_on_health_is_lower_case_405_with_allow(client: TestClient) -> None:
+    response = client.post("/health")
+    assert response.status_code == 405
+    assert response.json() == {"detail": "method not allowed"}
+    assert response.headers["allow"]
+
+
+def test_project_route_keeps_its_own_404_detail(client: TestClient, web: WebApp) -> None:
+    @web.app.get("/api/v1/gone")
+    async def gone() -> None:
+        raise HTTPException(404, "item missing")
+
+    with TestClient(web.app, headers=SAME_ORIGIN, raise_server_exceptions=False) as c:
+        response = c.get("/api/v1/gone")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "item missing"}
 
 
 def test_bearer_token_enforced_when_configured(client: TestClient, web: WebApp) -> None:
@@ -464,7 +511,10 @@ def test_config_page_rejects_invalid_values(client: TestClient, web: WebApp) -> 
     assert bad_rate.status_code == 422
     assert "Rate limit non valido" in bad_rate.text
     assert bad_interval.status_code == 422
-    assert "minimo 2s" in bad_interval.text
+    assert "Intervallo auto-refresh non valido (da 2 a 3600 secondi)" in bad_interval.text
+    too_high = client.post("/ui/config", data={"REFRESH_INTERVAL": "3601", "RATE_LIMIT": "5/minute"})
+    assert too_high.status_code == 422
+    assert "Intervallo auto-refresh non valido (da 2 a 3600 secondi)" in too_high.text
     bad_retention = client.post(
         "/ui/config", data={"REFRESH_INTERVAL": "5", "RATE_LIMIT": "5/minute", "METRICS_RETENTION_DAYS": "0"}
     )
@@ -479,6 +529,15 @@ def test_config_page_accepts_minimum_refresh_interval(client: TestClient, web: W
     )
     assert response.status_code == 303
     assert web.config.get("REFRESH_INTERVAL") == "2"
+
+
+def test_config_page_accepts_maximum_refresh_interval(client: TestClient, web: WebApp) -> None:
+    _login(client, web)
+    response = client.post(
+        "/ui/config", data={"REFRESH_INTERVAL": "3600", "RATE_LIMIT": "5/minute"}, follow_redirects=False
+    )
+    assert response.status_code == 303
+    assert web.config.get("REFRESH_INTERVAL") == "3600"
 
 
 def test_project_validate_config_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -961,3 +1020,89 @@ def test_app_spec_without_the_common_keys_is_unchanged(client: TestClient, web: 
     _login(client, web)
     assert logging.getLogger().level == logging.INFO
     assert [_post_config(client, {"REFRESH_INTERVAL": "5"}).status_code for _ in range(10)] == [303] * 10
+
+
+# --- secure cookie, PORT boot check, corrupt auth.json ------------------------------------------
+
+
+def _login_response(client: TestClient, web: WebApp, **kwargs: Any) -> Any:
+    web.auth.set_password("test-password-123")
+    return client.post("/auth/login", data={"password": "test-password-123"}, follow_redirects=False, **kwargs)
+
+
+def test_login_cookie_not_secure_from_untrusted_peer(client: TestClient, web: WebApp) -> None:
+    # The test client's peer host is "testclient", not in the default trusted proxies.
+    response = _login_response(client, web, headers={"x-forwarded-proto": "https"})
+    assert response.status_code == 303
+    assert "secure" not in response.headers["set-cookie"].lower()
+
+
+def test_login_cookie_secure_from_trusted_proxy(client: TestClient, web: WebApp) -> None:
+    web.trusted_proxies = {"testclient"}
+    response = _login_response(client, web, headers={"x-forwarded-proto": "https"})
+    assert response.status_code == 303
+    assert "secure" in response.headers["set-cookie"].lower()
+
+
+def test_logout_cookie_secure_follows_the_same_rule(client: TestClient, web: WebApp) -> None:
+    web.trusted_proxies = {"testclient"}
+    _login(client, web)
+    response = client.post("/auth/logout", headers={"x-forwarded-proto": "https"}, follow_redirects=False)
+    assert response.status_code == 303
+    assert "secure" in response.headers["set-cookie"].lower()
+
+
+def test_force_secure_cookie_env_forces_the_secure_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("ENV_FILE", str(env_file))
+    monkeypatch.delenv("DEV", raising=False)
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    monkeypatch.setenv("AUTH_SECURE_COOKIE", "1")
+    web = create_app(_spec(tmp_path))
+    with TestClient(web.app, headers=SAME_ORIGIN) as client:
+        response = _login_response(client, web)
+    assert response.status_code == 303
+    assert "secure" in response.headers["set-cookie"].lower()
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "70000"])
+def test_invalid_port_env_ends_the_boot(
+    value: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PORT", value)
+    with pytest.raises(SystemExit) as exc_info:
+        _boot_port()
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert err == "invalid env PORT: must be a number between 1 and 65535\n"
+    assert value not in err
+
+
+def test_port_env_defaults_and_valid_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PORT", raising=False)
+    assert _boot_port() == 8000
+    monkeypatch.setenv("PORT", "9000")
+    assert _boot_port() == 9000
+
+
+def test_corrupt_auth_file_ends_the_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("ENV_FILE", str(env_file))
+    monkeypatch.delenv("DEV", raising=False)
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    corrupt = data_dir / "auth.json"
+    corrupt.write_text("{ not json", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc_info:
+        create_app(_spec(tmp_path))
+    assert exc_info.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("cannot start: ")
+    assert "Traceback" not in err
+    # The corrupt file is never renamed, moved or overwritten.
+    assert corrupt.read_text(encoding="utf-8") == "{ not json"

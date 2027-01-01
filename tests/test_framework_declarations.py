@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,19 @@ def test_app_info_accepts_a_minimal_declaration() -> None:
     info = AppInfo("My App", "my_app", ROOT)
     assert info.footer_right == ""
     assert info.lang == "it"
+    assert info.token_ttl == timedelta(days=7)
+    assert info.token_ttl.total_seconds() == 604800
+
+
+@pytest.mark.parametrize("ttl", [timedelta(0), timedelta(seconds=-1), timedelta(minutes=-5)])
+def test_app_info_refuses_a_token_ttl_under_one_second(ttl: timedelta) -> None:
+    with pytest.raises(ValueError, match="token_ttl must be at least one second"):
+        AppInfo("My App", "my_app", ROOT, token_ttl=ttl)
+
+
+def test_app_info_accepts_a_token_ttl_of_one_second() -> None:
+    info = AppInfo("My App", "my_app", ROOT, token_ttl=timedelta(seconds=1))
+    assert info.token_ttl == timedelta(seconds=1)
 
 
 @pytest.mark.parametrize("name", ["", "   ", "\t\n"])

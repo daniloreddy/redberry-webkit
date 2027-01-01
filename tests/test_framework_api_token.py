@@ -96,5 +96,17 @@ def test_unknown_argument_exits_with_code_2(
     assert served == []
 
 
+def test_a_bad_argument_is_never_repeated_on_stderr(
+    running: Any, served: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        _command(monkeypatch, running, "my-secret-value")
+    assert exc_info.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "my-secret-value" not in output.err
+    assert served == []
+
+
 def test_api_tokens_help_names_the_command() -> None:
     assert "python -m app generate-token" in api_tokens_field("/v1/*").help

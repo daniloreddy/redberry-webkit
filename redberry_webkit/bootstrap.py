@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import http
 import inspect
 import logging
 import os
 import re
+import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
@@ -30,6 +32,7 @@ from typing import Any
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request, Response, status
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -41,9 +44,10 @@ from pydantic import ValidationError
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
-from .auth import AuthManager, client_ip, is_secure_context, purge_loop
+from .auth import AuthFileError, AuthManager, client_ip, is_secure_context, purge_loop
 from .auth import verify_api_token as verify_bearer_token
 from .body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
 from .config import ConfigManager
@@ -88,6 +92,7 @@ CONFIG_RELOAD_INTERVAL_S = 5
 CONFIG_RELOAD_ERROR_AFTER = 5
 METRICS_PURGE_INTERVAL_S = 6 * 3600
 REFRESH_INTERVAL_MIN_S = 2
+REFRESH_INTERVAL_MAX_S = 3600
 TOKEN_TTL_S = 7 * 24 * 3600
 
 _BEARER = HTTPBearer(auto_error=False)
@@ -98,6 +103,21 @@ _LOG_LEVELS: dict[str, int] = {
     "WARN": logging.WARNING,
     "ERROR": logging.ERROR,
 }
+
+
+def _boot_port() -> int:
+    """PORT from the environment: empty means 8000; a value outside 1..65535 ends the process with one line."""
+    raw = os.getenv("PORT", "").strip()
+    if not raw:
+        return 8000
+    try:
+        port = int(raw)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        print("invalid env PORT: must be a number between 1 and 65535", file=sys.stderr)
+        raise SystemExit(2)
+    return port
 
 
 def _usable_rate_limit(value: str) -> bool:
@@ -133,6 +153,8 @@ class AppSpec:
     """Cap on every request body, 413 above it; a callable is read on every request (a config value)."""
     config_action: ConfigAction | None = None
     """Extra button on the config page (its POST route is added by the framework); None = no button."""
+    token_ttl_s: int = TOKEN_TTL_S
+    """Duration of the login session (JWT and cookie), in seconds; `AppInfo.token_ttl` in the framework."""
 
 
 def _log_formatter() -> logging.Formatter:
@@ -199,6 +221,23 @@ async def _validation_error_handler(request: Request, exc: Exception) -> Respons
     return JSONResponse({"detail": validation_detail(errors)}, status_code=422)
 
 
+async def _http_error_handler(request: Request, exc: Exception) -> Response:
+    # 404/405 with the default Starlette phrase leave as lower-case texts, like the Go and Java ports;
+    # any other exception (and any custom detail) is untouched, and the default handler keeps headers (Allow).
+    http_exc: StarletteHTTPException
+    if (
+        isinstance(exc, StarletteHTTPException)
+        and exc.status_code in (404, 405)
+        and exc.detail == http.HTTPStatus(exc.status_code).phrase
+    ):
+        http_exc = HTTPException(status_code=exc.status_code, detail=exc.detail.lower(), headers=exc.headers)
+    elif isinstance(exc, StarletteHTTPException):
+        http_exc = exc
+    else:
+        return await _unhandled_error_handler(request, exc)
+    return await http_exception_handler(request, http_exc)
+
+
 async def _rate_limit_handler(request: Request, exc: Exception) -> Response:
     detail = exc.detail if isinstance(exc, RateLimitExceeded) else ""
     response = JSONResponse({"detail": f"rate limit exceeded: {detail}"}, status_code=status.HTTP_429_TOO_MANY_REQUESTS)
@@ -238,7 +277,7 @@ class WebApp:
         logger.info("Using .env=%s", env_path)
 
         self.host = os.getenv("HOST", "127.0.0.1")
-        self.port = int(os.getenv("PORT", "8000"))
+        self.port = _boot_port()
         self.dev = os.getenv("DEV", "false").lower() in ("true", "1", "yes")
         self.trusted_proxies = {ip.strip() for ip in os.getenv("TRUSTED_PROXIES", "127.0.0.1").split(",") if ip.strip()}
         self.force_secure_cookie = os.getenv("AUTH_SECURE_COOKIE", "0").strip().lower() in ("1", "true", "yes")
@@ -260,9 +299,15 @@ class WebApp:
             env_path=env_path,
         )
         self._apply_log_level()
-        self.auth = AuthManager(
-            auth_file=self.data_dir / "auth.json", cookie_name=f"{spec.slug}_session", token_ttl=TOKEN_TTL_S
-        )
+        try:
+            self.auth = AuthManager(
+                auth_file=self.data_dir / "auth.json",
+                cookie_name=f"{spec.slug}_session",
+                token_ttl=spec.token_ttl_s,
+            )
+        except AuthFileError as exc:
+            print(f"cannot start: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
         self.metrics = MetricsStore(db_path=self.data_dir / "metrics.db")
         static_dir = spec.project_root / "static"
         self.layout = WebLayout(
@@ -286,8 +331,9 @@ class WebApp:
             openapi_url="/openapi.json" if self.dev else None,
         )
         self.app.state.limiter = self.limiter
-        # Every error leaves as {"detail": "<message>"}: FastAPI's own shape, extended to 422, 429 and 500.
+        # Every error leaves as {"detail": "<message>"}: FastAPI's own shape, extended to 404, 405, 422, 429 and 500.
         self.app.add_exception_handler(RequestValidationError, _validation_error_handler)
+        self.app.add_exception_handler(StarletteHTTPException, _http_error_handler)
         self.app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
         self.app.add_exception_handler(Exception, _unhandled_error_handler)
         # Registered first = innermost: the 413 it raises reaches the exception handlers above.
@@ -308,6 +354,13 @@ class WebApp:
     def _client_ip(self, request: Request) -> str:
         host = request.client.host if request.client else "unknown"
         return client_ip(request.headers, host, self.trusted_proxies)
+
+    def _cookie_secure(self, request: Request) -> bool:
+        """Secure flag of the session cookie: forced, or HTTPS per X-Forwarded-Proto from a trusted proxy."""
+        peer = request.client.host if request.client else "unknown"
+        return self.force_secure_cookie or is_secure_context(
+            request.headers, peer, self.trusted_proxies, request.url.scheme == "https"
+        )
 
     def _rate_limit_key(self, request: Request) -> str:
         return self._client_ip(request)
@@ -561,9 +614,13 @@ class WebApp:
         return HTMLResponse(html, status_code=status_code)
 
     def _validate_config(self, updates: dict[str, str]) -> str | None:
-        if "REFRESH_INTERVAL" in updates and int(updates["REFRESH_INTERVAL"]) < REFRESH_INTERVAL_MIN_S:
-            # An HTML min= attribute only constrains normal UI use, not a crafted POST.
-            return f"Intervallo auto-refresh non valido (minimo {REFRESH_INTERVAL_MIN_S}s)"
+        if "REFRESH_INTERVAL" in updates and not (
+            REFRESH_INTERVAL_MIN_S <= int(updates["REFRESH_INTERVAL"]) <= REFRESH_INTERVAL_MAX_S
+        ):
+            # An HTML min=/max= attributes only constrain normal UI use, not a crafted POST.
+            return (
+                f"Intervallo auto-refresh non valido (da {REFRESH_INTERVAL_MIN_S} a {REFRESH_INTERVAL_MAX_S} secondi)"
+            )
         if "METRICS_RETENTION_DAYS" in updates and int(updates["METRICS_RETENTION_DAYS"]) < 1:
             return "Retention metriche non valida (minimo 1 giorno)"
         for key in ("RATE_LIMIT", "UI_RATE_LIMIT", "MCP_RATE_LIMIT"):
@@ -590,7 +647,7 @@ class WebApp:
             return self.layout.render_login(error)
 
         @router.post("/auth/login")
-        async def auth_login(request: Request, password: str = Form(...)) -> RedirectResponse:
+        async def auth_login(request: Request, password: str = Form("")) -> RedirectResponse:
             return await self._login(request, password)
 
         @router.post("/auth/logout")
@@ -600,7 +657,7 @@ class WebApp:
                 self.auth.cookie_name,
                 httponly=True,
                 samesite="strict",
-                secure=self.force_secure_cookie or is_secure_context(request.headers),
+                secure=self._cookie_secure(request),
             )
             return response
 
@@ -685,7 +742,7 @@ class WebApp:
             auth.create_token(),
             httponly=True,
             samesite="strict",
-            secure=self.force_secure_cookie or is_secure_context(request.headers),
+            secure=self._cookie_secure(request),
             max_age=auth.token_ttl,
         )
         return response
@@ -710,6 +767,8 @@ def run(import_string: str, web: WebApp) -> None:
     parser.add_argument("--dev", action=argparse.BooleanOptionalAction, default=web.dev)
     parser.add_argument("--env-file", type=str, default=None)
     args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be a number between 1 and 65535")
     root = web.spec.project_root
     uvicorn.run(
         import_string,
@@ -720,6 +779,10 @@ def run(import_string: str, web: WebApp) -> None:
         # watching it makes every log line trigger a reload that logs again, forever.
         reload_dirs=[str(root / "app"), str(root / "static")] if args.dev else None,
         loop="asyncio",
+        # webkit reads the forwarded headers itself, from TRUSTED_PROXIES only. uvicorn's proxy_headers
+        # (on by default) would replace the peer address with X-Forwarded-For's before webkit sees it,
+        # breaking the "is the peer a trusted proxy" test behind nginx.
+        proxy_headers=False,
     )
 
 

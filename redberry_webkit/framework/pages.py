@@ -34,9 +34,14 @@ _HX_QUOTE_SAFE: Final = ":/%#?=@[]!$&'()*+,;"
 
 _SEAL: Final = object()
 
-_API_CLOSED: Final = (
-    "API_TOKENS non configurato: API chiuse, ogni richiesta riceve 503. Imposta almeno un token in Impostazioni."
-)
+
+def _api_closed_text(prefix: str) -> str:
+    """The closed-API warning naming the declared prefix, the same text Go and Java print."""
+    return (
+        f"API_TOKENS non configurato: API chiuse, ogni chiamata riceve 503 ({prefix}/*). "
+        "Imposta almeno un token in Impostazioni."
+    )
+
 
 _RE_HEADER_NAME: Final = re.compile(r"[A-Za-z0-9-]+")
 
@@ -188,12 +193,12 @@ class PageRequest:
     sub route of the owning page.
     """
 
-    def __init__(self, request: Request, page: Page, web: WebApp, *, api_declared: bool = False) -> None:
+    def __init__(self, request: Request, page: Page, web: WebApp, *, api_prefix: str | None = None) -> None:
         """Build a request; library-internal, the framework calls a handler with it."""
         self._request = request
         self._page = page
         self._web = web
-        self._api_declared = api_declared
+        self._api_prefix = api_prefix
 
     @property
     def config(self) -> ConfigManager:
@@ -248,8 +253,8 @@ class PageRequest:
         that the API is closed comes before everything.
         """
         parts: list[object] = []
-        if self._api_declared and self._page.path == "/" and not self._web._api_tokens():
-            parts.append(ui.banner(BannerKind.WARN, _API_CLOSED))
+        if self._api_prefix is not None and self._page.path == "/" and not self._web._api_tokens():
+            parts.append(ui.banner(BannerKind.WARN, _api_closed_text(self._api_prefix)))
         if error is not None:
             parts.append(ui.banner(BannerKind.ERR, error))
         parts.extend(components)

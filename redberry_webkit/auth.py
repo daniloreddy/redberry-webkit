@@ -49,6 +49,10 @@ _GLOBAL_ATTEMPTS_LIMIT = 20
 _GLOBAL_ATTEMPTS_WINDOW_S = 60
 
 
+class AuthFileError(RuntimeError):
+    """auth.json exists but cannot be used; the message names the file and what to do, never its content."""
+
+
 class AuthManager:
     """Cookie/JWT dashboard auth: scrypt password hashing, JWT sessions, per-IP + global rate limiting."""
 
@@ -64,6 +68,9 @@ class AuthManager:
         self._global_attempts: deque[float] = deque()
 
     def _load_or_init(self) -> dict[str, Any]:
+        # One message for every way the file can't be used (undecodable, unparsable, or a
+        # JSON document that isn't an object): the file must stay exactly as it is.
+        invalid = f"auth file {self.auth_file} is not valid JSON: restore a backup, or delete it and run set-password"
         try:
             raw = self.auth_file.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -72,12 +79,40 @@ class AuthManager:
                 "salt": None,
                 "secret": secrets.token_hex(32),
             }
-            self._save(data)
+            self._save_generated(data)
             logger.warning('no password configured yet; run "python -m app set-password" before logging in')
             return data
-        loaded: dict[str, Any] = json.loads(raw)
+        except UnicodeDecodeError:
+            # read_text() decodes here, so invalid UTF-8 surfaces before json.loads().
+            raise AuthFileError(invalid) from None
+        except OSError as exc:
+            raise AuthFileError(f"auth file {self.auth_file} is not readable ({type(exc).__name__})") from None
+        try:
+            loaded = json.loads(raw)
+        except ValueError:
+            # json.JSONDecodeError is a ValueError subclass: a file that can't be parsed
+            # gets the same actionable error as an undecodable one.
+            raise AuthFileError(invalid) from None
+        if not isinstance(loaded, dict):
+            # A JSON document that parses but isn't an object (list, number, ...) can't
+            # be used either; same message, file left untouched.
+            raise AuthFileError(invalid) from None
         loaded.pop("ui_storage_secret", None)
+        secret = loaded.get("secret")
+        if not isinstance(secret, str) or not secret:
+            loaded["secret"] = secrets.token_hex(32)
+            self._save_generated(loaded)
+        if not loaded.get("password_hash"):
+            logger.warning('no password configured yet; run "python -m app set-password" before logging in')
         return loaded
+
+    def _save_generated(self, data: dict[str, Any]) -> None:
+        try:
+            self._save(data)
+        except OSError:
+            logger.warning(
+                "auth file %s not saved, sessions will end at the next restart", self.auth_file, exc_info=True
+            )
 
     def _save(self, data: dict[str, Any]) -> None:
         # Write to a sibling temp file then atomically rename over the target — a crash
@@ -125,16 +160,20 @@ class AuthManager:
             dklen=_SCRYPT_DKLEN,
             maxmem=_SCRYPT_MAXMEM,
         )
-        self._data["salt"] = salt.hex()
-        self._data["password_hash"] = digest.hex()
+        # Build the new state in a copy and only publish it once _save() succeeded: a
+        # failed save must never leave an in-memory password the file doesn't have.
+        data = dict(self._data)
+        data["salt"] = salt.hex()
+        data["password_hash"] = digest.hex()
         # Persist the KDF params used at hash time, not just the hash — lets a future
         # bump of the module-level _SCRYPT_N constant tighten cost for new passwords
         # without invalidating (or silently under-verifying) hashes set under an older N.
-        self._data["scrypt_n"] = _SCRYPT_N
-        self._data["scrypt_r"] = _SCRYPT_R
-        self._data["scrypt_p"] = _SCRYPT_P
-        self._data["secret"] = secrets.token_hex(32)
-        self._save(self._data)
+        data["scrypt_n"] = _SCRYPT_N
+        data["scrypt_r"] = _SCRYPT_R
+        data["scrypt_p"] = _SCRYPT_P
+        data["secret"] = secrets.token_hex(32)
+        self._save(data)
+        self._data = data
 
     def verify_password(self, password: str) -> bool:
         """Constant-time check of password against the stored hash."""
@@ -231,11 +270,15 @@ def verify_api_token(authorization_header: str, valid_tokens: set[str]) -> bool:
         return False
 
 
-def is_secure_context(headers: Mapping[str, str]) -> bool:
-    """True if the request arrived over HTTPS, directly or via a TLS-terminating proxy."""
-    if os.getenv("AUTH_SECURE_COOKIE") == "1":
-        return True
-    return headers.get("x-forwarded-proto") == "https"
+def is_secure_context(
+    headers: Mapping[str, str], client_host: str, trusted_proxies: set[str], connection_secure: bool
+) -> bool:
+    """True if the request arrived over HTTPS; X-Forwarded-Proto counts only from a trusted proxy."""
+    if client_host in trusted_proxies:
+        proto = headers.get("x-forwarded-proto", "")
+        if proto:
+            return proto == "https"
+    return connection_secure
 
 
 def client_ip(headers: Mapping[str, str], client_host: str, trusted_proxies: set[str]) -> str:

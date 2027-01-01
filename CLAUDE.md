@@ -1,3 +1,3 @@
-# redberry-webkit
+# CLAUDE.md
 
-Instructions for AI agents working on this repo: see [AGENTS.md](AGENTS.md).
+See [AGENTS.md](AGENTS.md) for project guidance.

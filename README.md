@@ -181,7 +181,7 @@ Requires Python 3.12 or newer.
 `[app,notify,mcp]`):
 
 ```
-redberry-webkit[app] @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.25.0
+redberry-webkit[app] @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.26.0
 ```
 
 ```bash

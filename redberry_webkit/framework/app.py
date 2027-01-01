@@ -281,6 +281,7 @@ def build(app: WebkitApp) -> RunningApp:
         extra_head=head,
         max_body_bytes=api.max_body_bytes if api else DEFAULT_MAX_BODY_BYTES,
         config_action=ConfigAction(_NOTIFY_TEST_LABEL, _NOTIFY_TEST_PATH) if notify_info is not None else None,
+        token_ttl_s=int(info.token_ttl.total_seconds()),
     )
     web = WebApp(spec)
     notifier = _build_notifier(web, notify_info) if notify_info is not None else None
@@ -295,7 +296,11 @@ def build(app: WebkitApp) -> RunningApp:
     routes = _resolve_routes(ctx._pages)
     for route in routes:
         web.app.router.routes.append(
-            Route(route.path, endpoint=_make_endpoint(route, web, api is not None), methods=[route.method])
+            Route(
+                route.path,
+                endpoint=_make_endpoint(route, web, api.prefix if api is not None else None),
+                methods=[route.method],
+            )
         )
     if notifier is not None:
         # Behind the same gates as every /ui POST: login, origin check, UI rate limit.
@@ -341,14 +346,14 @@ def run(running: RunningApp, import_string: str) -> None:
 
 
 def _make_endpoint(
-    route: _ResolvedRoute, web: WebApp, api_declared: bool
+    route: _ResolvedRoute, web: WebApp, api_prefix: str | None
 ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
     """Build the Starlette endpoint of a route: call the handler, refuse anything but a PageResponse."""
     page = route.page
     handler = route.handler
 
     async def endpoint(request: Request) -> Response:
-        result = await handler(PageRequest(request, page, web, api_declared=api_declared))
+        result = await handler(PageRequest(request, page, web, api_prefix=api_prefix))
         if not isinstance(result, PageResponse):
             raise TypeError(f"page handler must return a PageResponse, got {type(result).__name__}")
         return result.response

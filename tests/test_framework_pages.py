@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
 from markupsafe import Markup
 
 from redberry_webkit.framework import (
+    ApiInfo,
     AppContext,
     AppInfo,
     Component,
@@ -100,6 +103,25 @@ def test_page_is_behind_the_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert response.status_code == 200
         assert "<!DOCTYPE html>" in response.text
         assert "Home body" in response.text
+
+
+def test_declared_token_ttl_sets_the_login_cookie_max_age(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class _HourApp(_TestApp):
+        def info(self) -> AppInfo:
+            return AppInfo("Probe App", "probe_app", self._root, token_ttl=timedelta(hours=1))
+
+    root = tmp_path / "project"
+    root.mkdir(parents=True, exist_ok=True)
+    env_file = root.parent / "test.env"
+    env_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("ENV_FILE", str(env_file))
+    monkeypatch.delenv("DEV", raising=False)
+    running = build(_HourApp(root, _register_home, ()))
+    running._web.auth.set_password("test-password-123")
+    with _client(running) as client:
+        response = client.post("/auth/login", data={"password": "test-password-123"}, follow_redirects=False)
+    assert response.status_code == 303
+    assert "Max-Age=3600" in response.headers["set-cookie"]
 
 
 def test_page_hrefs_and_session_cookie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -206,6 +228,39 @@ def test_live_fragment_has_no_chrome(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert 'id="wk-live"' in fragment
     assert "<html" not in fragment
     assert "topbar" not in fragment
+
+
+def test_closed_api_banner_names_the_declared_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class _ApiApp(_TestApp):
+        def api(self) -> ApiInfo | None:
+            return ApiInfo("/api/v1")
+
+        def register(self, ctx: AppContext) -> None:
+            router = APIRouter()
+
+            @router.get("/ping")
+            async def ping() -> dict[str, str]:
+                return {"pong": "ok"}
+
+            ctx.page("/", "Home", "home", _home)
+            ctx.api(router)
+
+    root = tmp_path / "project"
+    root.mkdir(parents=True, exist_ok=True)
+    env_file = root.parent / "test.env"
+    env_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("ENV_FILE", str(env_file))
+    monkeypatch.delenv("DEV", raising=False)
+    monkeypatch.delenv("API_TOKENS", raising=False)
+    running = build(_ApiApp(root, lambda ctx: None, ()))
+    with _client(running) as client:
+        client.cookies.update(running.session_cookie())
+        html = client.get("/ui/").text
+    expected = (
+        "API_TOKENS non configurato: API chiuse, ogni chiamata riceve 503 (/api/v1/*). "
+        "Imposta almeno un token in Impostazioni."
+    )
+    assert expected in html
 
 
 def test_error_banner_comes_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

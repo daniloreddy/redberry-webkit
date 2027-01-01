@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.26.0
+
+- **Corrupt `auth.json` refused, never touched:** an undecodable, unparsable or non-object `auth.json` stops the app at boot with one line
+  (`cannot start: auth file <path> is not valid JSON: restore a backup, or delete it and run set-password`) and exit code 1; the file is
+  left exactly as it is. A missing or empty `secret` is regenerated and saved. A failed save no longer publishes the in-memory state
+  (`set_password` keeps the old hash until the file is written).
+- **A blank value in `.env` means the declared default**, for every config key: `KEY=` or `KEY=   ` falls back to the default instead of
+  overriding it with an empty string.
+- **`X-Forwarded-Proto` counts only from `TRUSTED_PROXIES`**, like `X-Forwarded-For`: behind a proxy that is not trusted the session
+  cookie follows the connection scheme, not the header. uvicorn's own `proxy_headers` (on by default) are switched off, so the peer
+  address webkit tests is the real one, not `X-Forwarded-For`'s.
+- **`PORT` is checked at start:** empty means 8000, a value outside 1..65535 ends the process with one stderr line and exit code 2 (the
+  value is never printed). `--port` on the command line is range-checked the same way.
+- **Empty login password:** a POST without a password field (or empty) answers `/login?error=invalid` like any wrong password, instead of
+  a 422.
+- **`REFRESH_INTERVAL` range 2..3600 seconds:** a saved value outside the range is refused with
+  `Intervallo auto-refresh non valido (da 2 a 3600 secondi)`.
+- **Closed API text names the prefix:** the banner on a page of an app with `ApiInfo` and no valid token reads
+  `API_TOKENS non configurato: API chiuse, ogni chiamata riceve 503 (<prefix>/*). Imposta almeno un token in Impostazioni.`, with the
+  app's own prefix.
+- **`generate-token` never repeats its arguments:** a bad argument exits 2 without echoing the value (same silent parser as `set-password`).
+- **404 and 405 answer in lower case:** `not found` and `method not allowed`, like the Go and Java ports; a custom detail is untouched.
+- **`AppInfo.token_ttl`:** the app declares the session duration (JWT and cookie, default 7 days); `AppSpec.token_ttl_s` carries it to
+  the auth manager.
+- **Install pin:** `README.md` shows `v0.26.0`.
+
+### Breaking
+
+- `is_secure_context` now takes `(headers, client_host, trusted_proxies, connection_secure)`; it no longer reads `AUTH_SECURE_COOKIE`
+  itself (the framework reads it and forces the flag).
+- A blank key in `.env` no longer overrides a declared default with an empty string: it means "not set".
+- Behind a proxy that is not in `TRUSTED_PROXIES` the session cookie is no longer `Secure` (it follows the connection scheme): set
+  `TRUSTED_PROXIES` to the proxy's IP, or `AUTH_SECURE_COOKIE=1` to force the flag.
+
 ## v0.25.0
 
 - **Notifications** (new extra `notify`, `httpx`): `redberry_webkit.notify` sends one message to every complete channel,

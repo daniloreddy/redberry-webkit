@@ -151,6 +151,42 @@ def test_reload_if_stale_picks_up_external_edits(tmp_path: Path) -> None:
     assert config.get("FOO") == "new"
 
 
+def test_blank_value_means_not_set(tmp_path: Path) -> None:
+    # An empty or whitespace-only value in .env falls back to the declared default.
+    env_file = tmp_path / ".env"
+    env_file.write_text('KEY=\nSPACES="  "\n', encoding="utf-8")
+    config = ConfigManager(defaults={"KEY": "default", "SPACES": "default-spaces"}, env_path=env_file)
+    assert config.get("KEY") == "default"
+    assert config.get("SPACES") == "default-spaces"
+
+
+def test_blank_value_returns_fallback_without_default(tmp_path: Path) -> None:
+    # Without a declared default, get(key, "x") returns the fallback "x".
+    env_file = tmp_path / ".env"
+    env_file.write_text("EMPTY=\n", encoding="utf-8")
+    config = ConfigManager(env_path=env_file)
+    assert config.get("EMPTY", "x") == "x"
+
+
+def test_blank_value_after_reload(tmp_path: Path) -> None:
+    # The blank-value rule also applies after reload_if_stale().
+    env_file = tmp_path / ".env"
+    env_file.write_text("KEY=actual\n", encoding="utf-8")
+    config = ConfigManager(defaults={"KEY": "default"}, env_path=env_file)
+    assert config.get("KEY") == "actual"
+
+    # Now overwrite .env with a blank value
+    time.sleep(0.01)
+    future = time.time() + 5
+    env_file.write_text("KEY=\n", encoding="utf-8")
+    import os
+
+    os.utime(env_file, (future, future))
+    config.reload_if_stale()
+
+    assert config.get("KEY") == "default"
+
+
 def test_clear_keys_removes_from_env_and_falls_back_to_default(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text("TOKEN=secret\nKEEP=1\nEXTRA=x\n", encoding="utf-8")
