@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from fastapi import APIRouter, Request, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware import Middleware
+from starlette.responses import HTMLResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
+from ..api_errors import ApiErrorPolicy
 from ..body_limit import DEFAULT_MAX_BODY_BYTES
 from ..bootstrap import AppSpec, WebApp
 from ..bootstrap import run as _bootstrap_run
-from ..components.base import check_text
+from ..components import ui
+from ..components.base import check_text, join
+from ..components.structure import BannerKind
 from ..config import ConfigManager
 from ..metrics import MetricsStore
 from ..web import ConfigAction, ConfigBanner, NavItem
@@ -48,6 +54,11 @@ _NOTIFY_TEST_PATH: Final = f"{_CONFIG_ROUTE}/notify-test"
 _NOTIFY_TEST_LABEL: Final = "Invia notifica di prova"
 _NOTIFY_TEST_SUBJECT: Final = "Notifica di prova"
 _NO_CHANNELS: Final = "Nessun canale configurato"
+_TOO_LARGE_TEXT: Final = "Richiesta troppo grande"
+_INVALID_FORM_TEXT: Final = "Richiesta non valida"
+_INTERNAL_ERROR_TEXT: Final = "Errore interno"
+
+logger = logging.getLogger(__name__)
 
 
 class WebkitApp(ABC):
@@ -160,14 +171,15 @@ class AppContext:
         return page
 
     def api(self, router: APIRouter) -> None:
-        """Serve the routes of `router` under the declared API prefix, behind metrics, rate limit and token.
+        """Serve the routes of `router` under every declared API prefix, behind metrics, rate limit and token.
 
         Raises RuntimeError when the app declares no API (`WebkitApp.api()` returns None).
         """
         self._require_open()
         if self._api is None:
             raise RuntimeError("no API declared: WebkitApp.api() returns None, declare an ApiInfo first")
-        self._web.app.include_router(router, prefix=self._api.prefix)
+        for prefix in self._api.prefixes:
+            self._web.app.include_router(router, prefix=prefix)
         self._api_registered = True
 
     def background(self, factory: Callable[[], Coroutine[Any, Any, None]]) -> None:
@@ -249,12 +261,13 @@ def build(app: WebkitApp) -> RunningApp:
     api = app.api()
     mcp = app.mcp()
     notify_info = app.notifications()
-    if mcp is not None:
-        check_declared_path(mcp.path, api.prefix if api else None)
+    if mcp is not None and api is not None:
+        for prefix in api.prefixes:
+            check_declared_path(mcp.path, prefix)
     keys = resolve_keys(
         app.config(),
         api_rate_limit=api.rate_limit if api else None,
-        api_scope=f"{api.prefix}/*" if api else "",
+        api_scope=api.prefix_pattern if api else "",
         mcp=mcp is not None,
         mcp_path=mcp.path if mcp else "/mcp",
         mcp_rate_limit=mcp.rate_limit if mcp else "60/minute",
@@ -284,21 +297,24 @@ def build(app: WebkitApp) -> RunningApp:
         token_ttl_s=int(info.token_ttl.total_seconds()),
     )
     web = WebApp(spec)
+    policy = ApiErrorPolicy(prefixes=api.prefixes, error_format=api.error_format) if api is not None else None
+    if policy is not None:
+        web.set_api_errors(policy)
     notifier = _build_notifier(web, notify_info) if notify_info is not None else None
     ctx = AppContext(web, info.name, api, notifier)
     app.register(ctx)
     ctx._close()
-    if api is not None:
+    if policy is not None:
         if not ctx._api_registered:
             raise ValueError("an API is declared but no router is registered: call ctx.api(router) in register")
         # Appended = innermost: the security headers and the body cap still apply around it.
-        web.app.user_middleware.append(Middleware(ApiGuard, web=web, prefix=api.prefix))
+        web.app.user_middleware.append(Middleware(ApiGuard, web=web, policy=policy))
     routes = _resolve_routes(ctx._pages)
     for route in routes:
         web.app.router.routes.append(
             Route(
                 route.path,
-                endpoint=_make_endpoint(route, web, api.prefix if api is not None else None),
+                endpoint=_make_endpoint(route, web, api.prefix_pattern if api is not None else None),
                 methods=[route.method],
             )
         )
@@ -346,19 +362,41 @@ def run(running: RunningApp, import_string: str) -> None:
 
 
 def _make_endpoint(
-    route: _ResolvedRoute, web: WebApp, api_prefix: str | None
+    route: _ResolvedRoute, web: WebApp, api_scope: str | None
 ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-    """Build the Starlette endpoint of a route: call the handler, refuse anything but a PageResponse."""
+    """Build the Starlette endpoint of a route: call the handler, answer a failed one with the error page.
+
+    A refused body (413) and a malformed form (422 `invalid form body`) get their own page; any other
+    exception is logged and answered with the generic 500 page, so the detail never reaches the browser.
+    """
     page = route.page
     handler = route.handler
 
     async def endpoint(request: Request) -> Response:
-        result = await handler(PageRequest(request, page, web, api_prefix=api_prefix))
-        if not isinstance(result, PageResponse):
-            raise TypeError(f"page handler must return a PageResponse, got {type(result).__name__}")
+        try:
+            result = await handler(PageRequest(request, page, web, api_scope=api_scope))
+            if not isinstance(result, PageResponse):
+                raise TypeError(f"page handler must return a PageResponse, got {type(result).__name__}")
+        except StarletteHTTPException as exc:
+            if exc.status_code == 413:
+                return _error_page(web, page, 413, _TOO_LARGE_TEXT, exc.headers)
+            if exc.status_code == 422 and exc.detail == "invalid form body":
+                return _error_page(web, page, 422, _INVALID_FORM_TEXT, exc.headers)
+            raise
+        except Exception:
+            logger.exception("request failed: %s %s", request.method, request.url.path)
+            return _error_page(web, page, 500, _INTERNAL_ERROR_TEXT)
         return result.response
 
     return endpoint
+
+
+def _error_page(
+    web: WebApp, page: Page, status: int, message: str, headers: Mapping[str, str] | None = None
+) -> Response:
+    """Answer with the generic error page of the owning page: a fixed text, never the exception's detail."""
+    body = join("error page", [ui.banner(BannerKind.ERR, message)])
+    return HTMLResponse(web.layout.render_page(message, page.title, body), status_code=status, headers=headers)
 
 
 def _build_notifier(web: WebApp, info: NotifyInfo) -> Dispatcher:

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import redberry_webkit.framework.source_check as source_check_module
 from redberry_webkit.framework import AppContext, AppInfo, WebkitApp, build
 from redberry_webkit.framework.source_check import source_violations
 
@@ -38,6 +39,13 @@ def test_notify_errors_from_the_framework_are_allowed(tmp_path: Path) -> None:
         {"main.py": "from redberry_webkit.framework import NoChannelsError, NotifyError\n"},
     )
     assert source_violations(root) == []
+
+
+def test_the_refused_framework_modules_are_every_module_file() -> None:
+    framework_dir = Path(source_check_module.__file__).resolve().parent
+    module_files = {path.stem for path in framework_dir.glob("*.py")} - {"__init__"}
+    refused = source_check_module._FRAMEWORK_MODULES
+    assert refused == module_files
 
 
 def test_import_of_starlette_is_refused(tmp_path: Path) -> None:

@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import logging
+import os
 import re
+import stat
+import tempfile
 import threading
 from collections.abc import Iterable
 from pathlib import Path
 
-from dotenv import dotenv_values, set_key, unset_key
+from dotenv import dotenv_values
+from dotenv.parser import Binding, parse_stream
 
 from .env_resolver import resolve_env_path
 
@@ -15,8 +21,39 @@ logger = logging.getLogger(__name__)
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+class EnvFileError(OSError):
+    """The .env file cannot be parsed."""
+
+
+def _read_bindings(path: Path) -> list[Binding]:
+    """Return the bindings of the .env file, raising EnvFileError on a broken line."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except UnicodeDecodeError:
+        raise EnvFileError(f"{path}: not valid UTF-8") from None
+    bindings = list(parse_stream(io.StringIO(text)))
+    for binding in bindings:
+        if binding.error:
+            # The line itself is never quoted: it may hold a secret.
+            raise EnvFileError(f"{path}: line {binding.original.line} is not valid")
+    return bindings
+
+
+def _encode_line(key: str, value: str) -> str:
+    """Return the .env line for key=value, single-quoted with backslashes and quotes escaped."""
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    return f"{key}='{escaped}'\n"
+
+
+def _leading_space(original: str) -> str:
+    """Return the blank lines/indentation that python-dotenv attaches to the start of a binding."""
+    return original[: len(original) - len(original.lstrip(" \t\r\n"))]
+
+
 class ConfigManager:
-    """.env-backed runtime config: hot-reload via mtime polling, write-back via set_key().
+    """.env-backed runtime config: hot-reload via mtime polling, write-back via save().
 
     Not a class-level singleton (no __new__/_instance guard): instantiate once per
     project, typically as a module-level `config = ConfigManager(defaults=..., ...)`
@@ -42,6 +79,7 @@ class ConfigManager:
         self._load()
 
     def _load(self) -> None:
+        _read_bindings(self._env_path)  # a broken file raises before the cache changes
         if not self._env_path.exists():
             logger.warning(
                 "No .env at %s — falling back to hardcoded defaults only "
@@ -59,7 +97,13 @@ class ConfigManager:
         mtime = self._env_path.stat().st_mtime if self._env_path.exists() else 0.0
         if mtime == self._last_mtime:
             return False
-        self._load()
+        try:
+            self._load()
+        except EnvFileError as exc:
+            # Remember the mtime: the same broken file is logged once, not on every poll.
+            logger.warning("Config: keeping the cached values, %s", exc)
+            self._last_mtime = mtime
+            return False
         return True
 
     def get(self, key: str, default: str = "") -> str:
@@ -94,57 +138,98 @@ class ConfigManager:
         The explicit counterpart of `update_many()`, which never clears: called only for a ticked
         "remove the current value" checkbox, never as a side effect of saving a blank field.
         """
-        with self._write_lock:
-            for key in keys:
-                if not _KEY_RE.match(key):
-                    logger.warning("Config: refusing to clear invalid key %r", key)
-                    continue
-                if self._env_path.exists():
-                    unset_key(str(self._env_path), key)
-                if key in self._defaults:
-                    self._cache[key] = self._defaults[key]
-                else:
-                    self._cache.pop(key, None)
+        self.save({}, keys)
 
     def update_many(self, updates: dict[str, str]) -> None:
         """Called by the web-UI save handler — writes straight to .env.
 
         Keys must match `_KEY_RE` (standard env-var identifier); an invalid key is
-        rejected rather than silently written. Values are written via
-        `set_key(..., quote_mode="always")`: python-dotenv's writer quotes the value
-        and backslash-escapes any embedded quote character, which closes the
-        env-injection path (a value containing `\\n` planting an unrelated
-        `KEY=value` line) for content in the *middle* of a value — quoting
-        neutralizes that regardless of content, so there is no need to additionally
-        reject embedded newlines/carriage returns. A value's own embedded newlines
-        are preserved inside the quoted block and round-trip correctly via
-        `dotenv_values()`/`ConfigManager.get()` on the next load. A value ending in
-        a backslash is the one shape quoting does NOT neutralize (see below) and is
-        rejected outright rather than written.
+        rejected rather than silently written. A blank/whitespace-only value is skipped,
+        so a save accidentally submitted with an empty field never wipes an existing key:
+        clearing one is the explicit `clear_keys()`, not a side effect of a form save.
+        The whole set is written by one `save()`, so either every key lands or none does.
         """
-        # An empty/whitespace-only value is skipped rather than written, so update_many
-        # can never clear a previously-set key from the web-UI — deliberate: a save
-        # accidentally submitted with a blank field must not silently wipe existing
-        # config. Clearing a key is an explicit, separate operation (edit .env directly),
-        # not a side effect of a form save.
+        self.save(updates, ())
+
+    def save(self, updates: dict[str, str], clears: Iterable[str]) -> None:
+        """Write updates and remove clears in a single rewrite of .env, then reload the cache."""
+        cleaned: dict[str, str] = {}
+        for key, value in updates.items():
+            if not _KEY_RE.match(key):
+                logger.warning("Config: refusing to write invalid key %r", key)
+                continue
+            stripped = value.strip()
+            if stripped:
+                cleaned[key] = stripped
+        removed: set[str] = set()
+        for key in clears:
+            if not _KEY_RE.match(key):
+                logger.warning("Config: refusing to clear invalid key %r", key)
+                continue
+            removed.add(key)
         with self._write_lock:
-            for key, value in updates.items():
-                if not _KEY_RE.match(key):
-                    logger.warning("Config: refusing to write invalid key %r", key)
+            if removed:
+                # Clearing a key that is not in the file is a no-op: never create or rewrite it.
+                removed &= {binding.key for binding in _read_bindings(self._env_path) if binding.key is not None}
+            if not cleaned and not removed:
+                return
+            self._rewrite(cleaned, removed)
+
+    def _rewrite(self, updates: dict[str, str], removals: set[str]) -> None:
+        """Rewrite .env from its current text: apply updates, drop removals (the write lock is held)."""
+        bindings = _read_bindings(self._env_path)
+        involved = set(updates) | removals
+        chunks: list[str] = []
+        written: set[str] = set()
+        for binding in bindings:
+            key = binding.key
+            if key is not None and key in involved:
+                if key in removals or key in written:
                     continue
-                stripped = value.strip()
-                if not stripped:
-                    continue
-                if stripped.endswith("\\"):
-                    # Confirmed against python-dotenv directly: set_key(..., quote_mode=
-                    # "always") happily writes `KEY='...ends-in-backslash\'` — but
-                    # python-dotenv's OWN reader then can't parse that line back (the
-                    # trailing backslash reads as escaping the closing quote), and
-                    # dotenv_values() silently returns an empty dict for the WHOLE file,
-                    # not just this key. A single web-UI save ending in `\` would zero
-                    # out every config value on the next reload. Reject before writing —
-                    # same treatment as an invalid key above — rather than corrupt .env.
-                    logger.warning("Config: refusing to write value for %r ending in a backslash", key)
-                    continue
-                set_key(str(self._env_path), key, stripped, quote_mode="always")
-                self._cache[key] = stripped
+                written.add(key)
+                chunks.append(_leading_space(binding.original.string))
+                chunks.append(_encode_line(key, updates[key]))
+                continue
+            # Untouched lines (comments and blank lines included) are kept byte for byte.
+            chunks.append(binding.original.string)
+        text = "".join(chunks)
+        appended = "".join(
+            _encode_line(key, value) for key, value in updates.items() if key not in written and key not in removals
+        )
+        if appended:
+            if text and not text.endswith("\n"):
+                text += "\n"
+            text += appended
+        # A value holding `${NAME}` would be interpolated on the next load: refuse it instead of
+        # storing something else, and write nothing.
+        parsed = dotenv_values(stream=io.StringIO(text), interpolate=True)
+        for key, value in updates.items():
+            if key not in removals and parsed.get(key) != value:
+                raise EnvFileError(f"value of {key} cannot be stored")
+        self._write_text(text)
+        self._load()
+
+    def _write_text(self, text: str) -> None:
+        """Write text to .env through a temporary file, falling back to an in-place write."""
+        # Resolved so a symlinked .env stays a link and its target is what gets updated.
+        target = self._env_path.resolve()
+        try:
+            mode = stat.S_IMODE(target.stat().st_mode)
+        except FileNotFoundError:
+            mode = 0o600
+        tmp_path: str | None = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(dir=target.parent, prefix=f"{target.name}.")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp_path, mode)
+            os.replace(tmp_path, target)
+        except OSError:
+            # A bind-mounted .env (Docker) cannot be replaced: write it in place instead.
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_path)
+            with open(target, "w", encoding="utf-8", newline="") as handle:
+                handle.write(text)

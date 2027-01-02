@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import logging
+import os
+import stat
 import time
 from pathlib import Path
+from typing import Any
 
-from redberry_webkit.config import ConfigManager
+import pytest
+
+from redberry_webkit.config import ConfigManager, EnvFileError
 
 
 def test_missing_env_file_falls_back_to_defaults(tmp_path: Path) -> None:
@@ -104,25 +110,258 @@ def test_update_many_embedded_newline_cannot_inject_a_new_key(tmp_path: Path) ->
     assert reloaded.get("BAR") == ""
 
 
-def test_update_many_rejects_value_ending_in_backslash(tmp_path: Path) -> None:
-    # Confirmed against python-dotenv directly: set_key(..., quote_mode="always") writes
-    # KEY='...\' without complaint, but python-dotenv's own dotenv_values() then fails to
-    # parse that line (trailing backslash reads as escaping the closing quote) and
-    # silently returns an EMPTY dict for the whole file — a save ending in `\` would
-    # otherwise wipe every other key's value on the next reload, not just this one.
+def test_update_many_accepts_value_ending_in_backslash(tmp_path: Path) -> None:
+    # `KEY='...\'` is unreadable by python-dotenv (the trailing backslash escapes the closing
+    # quote and the whole file reads back empty); the writer escapes the backslash instead.
     env_file = tmp_path / ".env"
     env_file.write_text("FOO=old\nBAR=other\n", encoding="utf-8")
     config = ConfigManager(env_path=env_file)
     config.update_many({"FOO": "value-ending-in-backslash\\"})
 
-    assert config.get("FOO") == "old"
-    raw = env_file.read_text(encoding="utf-8")
-    assert "backslash" not in raw
-    assert "BAR" in raw
+    assert config.get("FOO") == "value-ending-in-backslash\\"
+    assert env_file.read_text(encoding="utf-8") == "FOO='value-ending-in-backslash\\\\'\nBAR=other\n"
 
     reloaded = ConfigManager(env_path=env_file)
-    assert reloaded.get("FOO") == "old"
+    assert reloaded.get("FOO") == "value-ending-in-backslash\\"
     assert reloaded.get("BAR") == "other"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "value-ending-in-backslash\\",
+        "\\\\host\\share",
+        "it's",
+        'say "hi"',
+        "before # after",
+        "line1\nline2",
+    ],
+)
+def test_update_many_round_trips_every_value(tmp_path: Path, value: str) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("FOO=old\n", encoding="utf-8")
+    config = ConfigManager(env_path=env_file)
+    config.update_many({"FOO": value})
+
+    assert config.get("FOO") == value
+    assert ConfigManager(env_path=env_file).get("FOO") == value
+
+
+def test_update_many_keeps_comments_and_manual_edits(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("# header\nFOO=old\n\n# note\nBAR=manual\n", encoding="utf-8")
+    config = ConfigManager(env_path=env_file)
+    # A line added by hand after the last load must survive the rewrite.
+    env_file.write_text("# header\nFOO=old\n\n# note\nBAR=manual\nBAZ=by-hand\n", encoding="utf-8")
+
+    config.update_many({"FOO": "new"})
+
+    raw = env_file.read_text(encoding="utf-8")
+    assert "# header" in raw
+    assert "# note" in raw
+    assert "BAR=manual" in raw
+    assert "BAZ=by-hand" in raw
+    assert "FOO='new'" in raw
+
+
+def test_update_many_appends_a_new_key_after_a_file_without_newline(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("FOO=old", encoding="utf-8")
+    config = ConfigManager(env_path=env_file)
+
+    config.update_many({"BAR": "new"})
+
+    assert env_file.read_text(encoding="utf-8") == "FOO=old\nBAR='new'\n"
+    assert ConfigManager(env_path=env_file).get("BAR") == "new"
+
+
+def test_update_many_drops_later_duplicates_of_an_updated_key(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("FOO=one\nKEEP=1\nFOO=two\n", encoding="utf-8")
+    config = ConfigManager(env_path=env_file)
+
+    config.update_many({"FOO": "new"})
+
+    raw = env_file.read_text(encoding="utf-8")
+    assert raw == "FOO='new'\nKEEP=1\n"
+    assert ConfigManager(env_path=env_file).get("FOO") == "new"
+
+
+def test_update_many_writes_nothing_when_nothing_is_left(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    config = ConfigManager(env_path=env_file)
+
+    config.update_many({"FOO": "  ", "in valid key": "x"})
+
+    assert not env_file.exists()
+
+
+def test_new_env_file_is_created_with_0600(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    config = ConfigManager(env_path=env_file)
+
+    config.update_many({"FOO": "new"})
+
+    assert env_file.read_text(encoding="utf-8") == "FOO='new'\n"
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+
+def test_rewrite_keeps_the_mode_of_the_existing_file(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("FOO=old\n", encoding="utf-8")
+    env_file.chmod(0o640)
+    config = ConfigManager(env_path=env_file)
+
+    config.update_many({"FOO": "new"})
+
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o640
+
+
+def test_symlinked_env_file_stays_a_link_and_updates_its_target(tmp_path: Path) -> None:
+    real = tmp_path / "real.env"
+    real.write_text("FOO=old\n", encoding="utf-8")
+    link = tmp_path / ".env"
+    link.symlink_to(real)
+    config = ConfigManager(env_path=link)
+
+    config.update_many({"FOO": "new"})
+
+    assert link.is_symlink()
+    assert real.read_text(encoding="utf-8") == "FOO='new'\n"
+    assert config.get("FOO") == "new"
+
+
+def test_save_writes_one_update_and_one_clear(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("KEEP=1\nOLD=2\nNEW=3\n", encoding="utf-8")
+    config = ConfigManager(defaults={"OLD": "fallback"}, env_path=env_file)
+
+    config.save({"NEW": "changed"}, ["OLD"])
+
+    raw = env_file.read_text(encoding="utf-8")
+    assert "OLD" not in raw
+    assert "KEEP=1" in raw
+    assert "NEW='changed'" in raw
+    assert config.get("NEW") == "changed"
+    assert config.get("OLD") == "fallback"
+
+
+def test_clear_keys_does_nothing_when_the_file_is_missing(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    config = ConfigManager(defaults={"TOKEN": "default"}, env_path=env_file)
+
+    config.clear_keys(["TOKEN"])
+
+    assert not env_file.exists()
+    assert config.get("TOKEN") == "default"
+
+
+def test_broken_line_raises_at_construction(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("FOO=old\nB='unclosed\n", encoding="utf-8")
+
+    with pytest.raises(EnvFileError) as excinfo:
+        ConfigManager(env_path=env_file)
+
+    assert isinstance(excinfo.value, OSError)
+    assert "line 2 is not valid" in str(excinfo.value)
+    assert "unclosed" not in str(excinfo.value)
+
+
+def test_env_file_that_is_not_utf8_is_a_broken_file(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_bytes(b"FOO=old\nB=\xff\xfe\n")
+
+    with pytest.raises(EnvFileError) as excinfo:
+        ConfigManager(env_path=env_file)
+
+    assert isinstance(excinfo.value, OSError)
+    assert str(excinfo.value) == f"{env_file}: not valid UTF-8"
+
+    env_file.write_bytes(b"FOO=old\n")
+    config = ConfigManager(env_path=env_file)
+    broken = b"FOO=new\nB=\xff\xfe\n"
+    env_file.write_bytes(broken)
+    future = time.time() + 5
+    os.utime(env_file, (future, future))
+
+    assert config.reload_if_stale() is False
+    assert config.get("FOO") == "old"
+    with pytest.raises(EnvFileError):
+        config.save({"FOO": "x"}, [])
+    assert env_file.read_bytes() == broken
+
+
+def _touch_ahead(path: Path) -> None:
+    future = time.time() + 5
+    os.utime(path, (future, future))
+
+
+def test_reload_of_broken_file_keeps_values_and_warns_once(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("FOO=old\n", encoding="utf-8")
+    config = ConfigManager(env_path=env_file)
+    env_file.write_text("FOO=new\nB='unclosed\n", encoding="utf-8")
+    _touch_ahead(env_file)
+
+    with caplog.at_level(logging.WARNING, logger="redberry_webkit.config"):
+        assert config.reload_if_stale() is False
+        assert config.reload_if_stale() is False
+
+    assert config.get("FOO") == "old"
+    warnings = [record.getMessage() for record in caplog.records if "is not valid" in record.getMessage()]
+    assert len(warnings) == 1
+    assert "unclosed" not in warnings[0]
+
+
+def test_save_on_broken_file_raises_and_leaves_the_file_unchanged(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("FOO=old\n", encoding="utf-8")
+    config = ConfigManager(env_path=env_file)
+    broken = b"FOO=new\nB='unclosed\n"
+    env_file.write_bytes(broken)
+
+    with pytest.raises(EnvFileError):
+        config.save({"FOO": "x"}, [])
+
+    assert env_file.read_bytes() == broken
+    assert config.get("FOO") == "old"
+
+
+def test_value_that_would_be_interpolated_raises_and_writes_nothing(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("API_HOST=example\nFOO=old\n", encoding="utf-8")
+    config = ConfigManager(env_path=env_file)
+    before = env_file.read_bytes()
+
+    with pytest.raises(EnvFileError) as excinfo:
+        config.update_many({"FOO": "${API_HOST}/v1"})
+
+    assert str(excinfo.value) == "value of FOO cannot be stored"
+    assert "example" not in str(excinfo.value)
+    assert env_file.read_bytes() == before
+    assert config.get("FOO") == "old"
+
+
+def test_replace_failure_falls_back_to_writing_in_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("FOO=old\n", encoding="utf-8")
+    config = ConfigManager(env_path=env_file)
+    real_replace = os.replace
+
+    def failing_replace(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+
+        if Path(dst).parent == tmp_path:
+            raise OSError("read-only")
+        real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+
+    config.update_many({"FOO": "new"})
+
+    assert config.get("FOO") == "new"
+    assert env_file.read_text(encoding="utf-8") == "FOO='new'\n"
+    assert [entry.name for entry in tmp_path.iterdir()] == [".env"]
 
 
 def test_update_many_skips_blank_values(tmp_path: Path) -> None:

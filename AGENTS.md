@@ -46,21 +46,24 @@ whether this package already covers it.
   `(headers, client_host, trusted_proxies, connection_secure)`: `X-Forwarded-Proto` counts only from a trusted proxy,
   otherwise the connection scheme decides — no more `AUTH_SECURE_COOKIE` read inside (the framework forces the flag).
 
-- **`config.py`** — `update_many()`: a key that doesn't match `_KEY_RE` →
-  rejected; an empty/whitespace value → silently skipped (a UI save with a
-  blank field must never wipe an existing key — clearing one is the explicit
-  `clear_keys()`, driven by the password field's "Rimuovi il valore attuale"
-  checkbox; new value + ticked box = 422, nothing saved); a value ending in a single backslash → rejected
-  (confirmed: `set_key(..., quote_mode="always")` still writes the line,
-  but python-dotenv's own *reader* can't parse it back and
-  `dotenv_values()` silently returns an empty dict for **the whole file**,
-  not just that key). Embedded newline/carriage-return values **are
-  allowed** as of v0.2.1 — `quote_mode="always"` alone closes the injection
-  path (see CHANGELOG v0.2.1); rejecting them on top of that broke a
-  legitimate use case (a multi-line textarea from a web UI) for no extra
-  security gain. Don't reintroduce that rejection without re-reading that
-  changelog entry. `_load()` also treats a blank `.env` value as "not set":
-  the declared default applies (breaking change of 0.26.0).
+- **`config.py`** — `save(updates, clears)` is the single write path (`update_many()`/`clear_keys()` delegate to it):
+  one rewrite of `.env`, so either every key lands or none. An invalid key is rejected, a blank/whitespace value is
+  skipped (a UI save with a blank field must never wipe an existing key — clearing one is the explicit
+  `clear_keys()`, driven by the password field's "Rimuovi il valore attuale" checkbox; new value + ticked box = 422,
+  nothing saved), a key in both `updates` and `clears` is removed, and clearing a key absent from the file is a no-op
+  (the file is not created or rewritten). `_rewrite()` rebuilds the file from its bindings: untouched lines
+  (comments included) stay byte for byte, a replaced or added key is single-quoted with `\` and `'` escaped, a
+  duplicate of a written key is dropped, and the new text is parsed with `dotenv_values(interpolate=True)` before
+  writing — a value holding `${NAME}` would be interpolated on the next load, so it raises `EnvFileError` and writes
+  nothing. Backslashes (a trailing one too) are fine now; embedded newline/carriage-return values **are allowed** as
+  of v0.2.1 (see CHANGELOG v0.2.1): rejecting them broke a legitimate multi-line textarea for no security gain.
+  `_write_text()` uses a temp file in the same folder, chmods it to the existing file's mode (0o600 for a new file)
+  **before** `os.replace()`, falls back to an in-place write when the replace fails (bind-mounted `.env`), and
+  resolves the path so a symlinked `.env` stays a link. `_read_bindings()` raises `EnvFileError` on a non-UTF-8 file
+  or a broken line (path and line number only, never the line: it may hold a secret): `ConfigManager(...)` raises it
+  at construction (bootstrap prints `cannot start: ...` and exits 1), `reload_if_stale()` warns once per mtime change
+  and keeps the cached values, a save raises it before writing (`/ui/config` answers 409). `_load()` also treats a
+  blank `.env` value as "not set": the declared default applies (breaking change of 0.26.0).
 
 - **`logging_utils.py`** — `_kv_pattern(key)` also matches snake_case
   suffixes and plurals (`(?:\b|_){key}s?`), not just an exact word
@@ -99,6 +102,20 @@ whether this package already covers it.
   added there first, then its goldens are copied here (`tests/ui/golden/components/`, compared as parsed HTML). Check
   the alignment by hand with `python tools/check_catalogue.py [path of redberry-webkit-j]` (default
   `../redberry-webkit-j`; exit 1 on differences, 2 if a folder is missing; not in CI).
+
+- **`api_errors.py`** — the API error body and where it applies: `ApiErrorFormat` (`DETAIL`, the default
+  `{"detail": "..."}` with 422 on a malformed request; `OPENAI`, `{"error": {"message", "type"}}` with 400),
+  `ApiError(HTTPException)` carrying its own `type`, `default_error_type()`, `error_response()`, and the frozen
+  `ApiErrorPolicy(prefixes, error_format)` whose `covers(scope)` strips `root_path` and matches every prefix.
+  `build()` installs it with `WebApp.set_api_errors()`; `bootstrap`'s three handlers answer through
+  `error_response()` only under OPENAI (DETAIL stays byte-identical), the `ApiGuard` 401/429/503 too.
+  `ApiInfo.extra_prefixes` serves the same routes under every prefix (validated like `prefix`, no overlap,
+  `ApiInfo.prefixes`/`prefix_pattern`). Tests: `tests/test_framework_api.py`.
+
+- **`framework/app.py`** — a page handler's failure answers an HTML page in the page's chrome: 500 `Errore interno`
+  (the exception is logged with its traceback, the detail never reaches the browser), 413 `Richiesta troppo grande`,
+  422 `Richiesta non valida` for a malformed form body; any other `HTTPException` is re-raised unchanged. A handler
+  returning anything but a `PageResponse` gets the 500 page.
 
 - @.claude/docs/framework.md: open when working on the framework package, its public names, reserved keys or CLI commands.
 
@@ -164,7 +181,7 @@ and passes *after* — see the style of the tests in `test_config.py` for
   disabled on purpose (tunnel forwards the public Host to 127.0.0.1; the Bearer gate covers the risk).
   `current_client()` gives tools the caller's IP/User-Agent (ContextVar set by the guard). Guideline:
   `~/.claude/guidelines/py-mcp.md`. Tests: `tests/test_mcp.py`.
-  Refused at start: a declared path under a reserved prefix or colliding with the API prefix, and a server without tools.
+  Refused at start: a declared path under a reserved prefix or colliding with any declared API prefix, and a server without tools.
   Every guarded request writes one metrics row, `kind` `mcp` (refusals included), without the Authorization header.
 
 - **`notify.py`** — Telegram and email notifications (extra `notify`: httpx). `Dispatcher` reads the config on every

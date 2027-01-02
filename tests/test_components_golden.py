@@ -11,9 +11,16 @@ import pytest
 from golden_util import same_html
 
 from redberry_webkit.components import ALLOWED_CLASSES, BannerKind, Component, ui
+from redberry_webkit.web import STATIC_DIR
 
 PROBE = 'a < b & "c"'
 GOLDEN_DIR = Path(__file__).parent / "ui" / "golden" / "components"
+
+_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+# A selector is what precedes an opening brace: the block values between the braces are never scanned,
+# so a length such as `.6rem` is not taken for a class.
+_CSS_SELECTOR = re.compile(r"([^{}]+)\{")
+_CSS_CLASS = re.compile(r"\.([A-Za-z][A-Za-z0-9_-]*)")
 
 _SEARCH_FIELDS: list[ui.FormField] = [
     ui.FormField.search("q", "Query", value="T"),
@@ -245,5 +252,17 @@ def test_every_golden_class_is_allowed() -> None:
     for path in sorted(GOLDEN_DIR.glob("*.html")) + sorted(GOLDEN_DIR.parent.glob("*.html")):
         for match in re.finditer(r'class="([^"]*)"', path.read_text(encoding="utf-8")):
             used.update(name for name in match.group(1).split() if not name.startswith("x-"))
+    missing = used - set(ALLOWED_CLASSES)
+    assert not missing, f"classes missing from ALLOWED_CLASSES: {sorted(missing)}"
+
+
+def test_every_app_css_class_is_allowed() -> None:
+    """Every class selector of the shared stylesheet is in ALLOWED_CLASSES."""
+    css = _CSS_COMMENT.sub("", (STATIC_DIR / "app.css").read_text(encoding="utf-8"))
+    used: set[str] = set()
+    for match in _CSS_SELECTOR.finditer(css):
+        selector = match.group(1).strip()
+        if not selector.startswith("@"):
+            used.update(_CSS_CLASS.findall(selector))
     missing = used - set(ALLOWED_CLASSES)
     assert not missing, f"classes missing from ALLOWED_CLASSES: {sorted(missing)}"

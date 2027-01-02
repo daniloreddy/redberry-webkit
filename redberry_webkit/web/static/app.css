@@ -1,7 +1,6 @@
-/* redberry-webkit-go — base stylesheet for the shared authed-page layout.
-   Served at /ui/_assets/app.css. A project loads this first, then its own
-   stylesheet via Options.ExtraHead for page-specific rules and/or token
-   overrides (redefine :root / [data-theme="dark"] there). */
+/* redberry-webkit — base stylesheet of the shared page chrome, identical in the Python, Go and
+   Java ports. Served at /ui/_assets/app.css. A project loads its own stylesheet after this one,
+   only to redefine the variables of :root and :root[data-theme="dark"]. */
 
 :root {
   --bg: #f5f5f5;

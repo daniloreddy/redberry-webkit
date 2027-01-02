@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
@@ -9,11 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
 from markupsafe import Markup
 
+from redberry_webkit.body_limit import DEFAULT_MAX_BODY_BYTES
 from redberry_webkit.framework import (
     ApiInfo,
     AppContext,
@@ -92,6 +94,21 @@ def _running_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handler: An
         yield client
 
 
+def _assert_error_page(response: Any, status: int, message: str) -> None:
+    """The generic error page of the owning page: fixed text in the title and in the error banner."""
+    assert response.status_code == status
+    assert response.headers["content-type"].startswith("text/html")
+    assert f"<title>{message} — Probe App</title>" in response.text
+    assert f'<div class="banner err">{message}</div>' in response.text
+    assert '<span class="nav-link active" title="Home" aria-label="Home">' in response.text
+
+
+def _assert_refusal(response: Any, caplog: pytest.LogCaptureFixture, match: str) -> None:
+    """A refused answer of `PageRequest`: the generic 500 page, the reason only in the log."""
+    _assert_error_page(response, 500, "Errore interno")
+    assert re.search(match, caplog.text)
+
+
 def test_page_is_behind_the_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     running = _build(tmp_path / "project", monkeypatch, _register_home)
     with _client(running) as client:
@@ -148,9 +165,9 @@ def test_nav_order_and_active_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     with _client(running) as client:
         client.cookies.update(running.session_cookie())
         html = client.get("/ui/alpha").text
-    assert '<span class="nav-link active" title="Alpha">' in html
-    assert '<a class="nav-link" href="/ui/beta" title="Beta">' in html
-    assert '<a class="nav-link" href="/ui/config" title="Impostazioni">' in html
+    assert '<span class="nav-link active" title="Alpha" aria-label="Alpha">' in html
+    assert '<a class="nav-link" href="/ui/beta" title="Beta" aria-label="Beta">' in html
+    assert '<a class="nav-link" href="/ui/config" title="Impostazioni" aria-label="Impostazioni">' in html
     assert html.index('title="Alpha"') < html.index('title="Beta"') < html.index('title="Impostazioni"')
 
 
@@ -283,8 +300,78 @@ def test_handler_returning_html_response_is_a_500(tmp_path: Path, monkeypatch: p
     with _client(running, raise_server_exceptions=False) as client:
         client.cookies.update(running.session_cookie())
         response = client.get("/ui/")
-    assert response.status_code == 500
-    assert response.json() == {"detail": "internal server error"}
+    _assert_error_page(response, 500, "Errore interno")
+    assert "<p>raw</p>" not in response.text
+
+
+def test_handler_returning_a_string_is_a_500(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def bad(req: PageRequest) -> Any:
+        return "raw"
+
+    running = _build(tmp_path / "project", monkeypatch, lambda ctx: ctx.page("/", "Home", "home", bad))
+    with _client(running, raise_server_exceptions=False) as client:
+        client.cookies.update(running.session_cookie())
+        response = client.get("/ui/")
+    _assert_error_page(response, 500, "Errore interno")
+
+
+def test_failing_handler_answers_the_error_page_and_logs_the_detail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def boom(req: PageRequest) -> PageResponse:
+        raise RuntimeError("secret detail")
+
+    running = _build(tmp_path / "project", monkeypatch, lambda ctx: ctx.page("/", "Home", "home", boom))
+    with _client(running) as client:
+        client.cookies.update(running.session_cookie())
+        response = client.get("/ui/")
+    _assert_error_page(response, 500, "Errore interno")
+    assert "secret detail" not in response.text
+    assert "secret detail" in caplog.text
+
+
+def test_custom_http_exception_still_answers_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def missing(req: PageRequest) -> PageResponse:
+        raise HTTPException(status_code=404, detail="nope")
+
+    running = _build(tmp_path / "project", monkeypatch, lambda ctx: ctx.page("/", "Home", "home", missing))
+    with _client(running) as client:
+        client.cookies.update(running.session_cookie())
+        response = client.get("/ui/")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "nope"}
+
+
+def test_body_over_the_cap_answers_the_error_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def save(req: PageRequest) -> PageResponse:
+        await req.form()
+        return req.text("ok")
+
+    running = _build(tmp_path / "project", monkeypatch, lambda ctx: ctx.page("/", "Home", "home", _home).post(save))
+    with _client(running) as client:
+        client.cookies.update(running.session_cookie())
+        response = client.post(
+            "/ui/",
+            content=b"x=" + b"a" * DEFAULT_MAX_BODY_BYTES,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+    _assert_error_page(response, 413, "Richiesta troppo grande")
+
+
+def test_malformed_multipart_answers_the_invalid_request_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def save(req: PageRequest) -> PageResponse:
+        await req.form()
+        return req.text("ok")
+
+    running = _build(tmp_path / "project", monkeypatch, lambda ctx: ctx.page("/", "Home", "home", _home).post(save))
+    with _client(running) as client:
+        client.cookies.update(running.session_cookie())
+        response = client.post(
+            "/ui/",
+            content=b"nonsense",
+            headers={"Content-Type": "multipart/form-data; boundary=zzz"},
+        )
+    _assert_error_page(response, 422, "Richiesta non valida")
 
 
 def test_query_and_its_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -417,54 +504,62 @@ def test_app_css_link_only_when_the_file_exists(tmp_path: Path, monkeypatch: pyt
     ],
 )
 def test_redirect_must_be_a_local_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, match: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    match: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.redirect(target)
 
-    with _running_client(tmp_path, monkeypatch, handler) as client, pytest.raises(ValueError, match=match):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, match)
 
 
-def test_htmx_redirect_must_be_a_local_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_htmx_redirect_must_be_a_local_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.htmx_redirect("https://evil.example")
 
-    with _running_client(tmp_path, monkeypatch, handler) as client, pytest.raises(ValueError, match=r"single '/'"):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, r"single '/'")
 
 
-def test_text_content_type_must_be_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_text_content_type_must_be_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.text("x", content_type="application/json")
 
-    with (
-        _running_client(tmp_path, monkeypatch, handler) as client,
-        pytest.raises(ValueError, match="must start with text/"),
-    ):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, "must start with text/")
 
 
-def test_text_header_name_must_be_a_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_text_header_name_must_be_a_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.text("x", headers={"X Bad": "v"})
 
-    with (
-        _running_client(tmp_path, monkeypatch, handler) as client,
-        pytest.raises(ValueError, match="header name must be"),
-    ):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, "header name must be")
 
 
-def test_text_header_value_must_have_no_control_chars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_text_header_value_must_have_no_control_chars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.text("x", headers={"X-Ok": "a\nb"})
 
-    with (
-        _running_client(tmp_path, monkeypatch, handler) as client,
-        pytest.raises(ValueError, match="control characters"),
-    ):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, "control characters")
 
 
 def test_text_answers_plain_text_with_charset_and_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -479,45 +574,48 @@ def test_text_answers_plain_text_with_charset_and_headers(tmp_path: Path, monkey
     assert response.text == "x"
 
 
-def test_live_needs_a_declared_get_sub_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_live_needs_a_declared_get_sub_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.render(req.live(5, "/undeclared", ui.text("x")))
 
-    with _running_client(tmp_path, monkeypatch, handler) as client, pytest.raises(ValueError, match="not a GET route"):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, "not a GET route")
 
 
-def test_render_refuses_raw_strings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_render_refuses_raw_strings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.render("raw")
 
-    with (
-        _running_client(tmp_path, monkeypatch, handler) as client,
-        pytest.raises(TypeError, match="accepts only components"),
-    ):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, "accepts only components")
 
 
-def test_fragment_refuses_markup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fragment_refuses_markup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.fragment(Markup("<p>raw</p>"))
 
-    with (
-        _running_client(tmp_path, monkeypatch, handler) as client,
-        pytest.raises(TypeError, match="accepts only components"),
-    ):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, "accepts only components")
 
 
-def test_path_param_must_exist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_path_param_must_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.text(req.path_param("nope"))
 
-    with (
-        _running_client(tmp_path, monkeypatch, handler) as client,
-        pytest.raises(ValueError, match="route has no path parameter nope"),
-    ):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, "route has no path parameter nope")
 
 
 def test_page_title_must_be_plain_non_blank_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -552,24 +650,24 @@ def test_htmx_redirect_encodes_a_non_ascii_target(tmp_path: Path, monkeypatch: p
 
 
 @pytest.mark.parametrize("content_type", ["text/html", "TEXT/HTML", "text/html; charset=utf-8"])
-def test_text_refuses_html(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_type: str) -> None:
+def test_text_refuses_html(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_type: str, caplog: pytest.LogCaptureFixture
+) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.text("<p>x</p>", content_type=content_type)
 
-    with (
-        _running_client(tmp_path, monkeypatch, handler) as client,
-        pytest.raises(ValueError, match="does not send HTML"),
-    ):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, "does not send HTML")
 
 
 @pytest.mark.parametrize("name", ["Content-Type", "content-type", "CONTENT-TYPE"])
-def test_text_refuses_a_content_type_header(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+def test_text_refuses_a_content_type_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, caplog: pytest.LogCaptureFixture
+) -> None:
     async def handler(req: PageRequest) -> PageResponse:
         return req.text("x", headers={name: "text/html"})
 
-    with (
-        _running_client(tmp_path, monkeypatch, handler) as client,
-        pytest.raises(ValueError, match="set the content type with content_type"),
-    ):
-        client.get("/ui/")
+    with _running_client(tmp_path, monkeypatch, handler) as client:
+        response = client.get("/ui/")
+    _assert_refusal(response, caplog, "set the content type with content_type")

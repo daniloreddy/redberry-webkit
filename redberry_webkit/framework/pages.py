@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from ..auth import client_ip
-from ..bootstrap import WebApp
+from ..bootstrap import WebApp, read_form
 from ..components import ui
 from ..components.base import Component, check_local_path, join
 from ..components.structure import BannerKind
@@ -35,10 +35,10 @@ _HX_QUOTE_SAFE: Final = ":/%#?=@[]!$&'()*+,;"
 _SEAL: Final = object()
 
 
-def _api_closed_text(prefix: str) -> str:
-    """The closed-API warning naming the declared prefix, the same text Go and Java print."""
+def _api_closed_text(pattern: str) -> str:
+    """The closed-API warning naming every declared prefix (e.g. `/v1/*`), the same text Go and Java print."""
     return (
-        f"API_TOKENS non configurato: API chiuse, ogni chiamata riceve 503 ({prefix}/*). "
+        f"API_TOKENS non configurato: API chiuse, ogni chiamata riceve 503 ({pattern}). "
         "Imposta almeno un token in Impostazioni."
     )
 
@@ -193,12 +193,12 @@ class PageRequest:
     sub route of the owning page.
     """
 
-    def __init__(self, request: Request, page: Page, web: WebApp, *, api_prefix: str | None = None) -> None:
+    def __init__(self, request: Request, page: Page, web: WebApp, *, api_scope: str | None = None) -> None:
         """Build a request; library-internal, the framework calls a handler with it."""
         self._request = request
         self._page = page
         self._web = web
-        self._api_prefix = api_prefix
+        self._api_scope = api_scope
 
     @property
     def config(self) -> ConfigManager:
@@ -243,7 +243,7 @@ class PageRequest:
 
     async def form(self) -> FormValues:
         """The parsed form of the request: text fields and uploaded files."""
-        return FormValues(await self._request.form())
+        return FormValues(await read_form(self._request))
 
     def render(self, *components: object, error: str | None = None) -> PageResponse:
         """Render the components inside the standard chrome of the owning page.
@@ -253,8 +253,8 @@ class PageRequest:
         that the API is closed comes before everything.
         """
         parts: list[object] = []
-        if self._api_prefix is not None and self._page.path == "/" and not self._web._api_tokens():
-            parts.append(ui.banner(BannerKind.WARN, _api_closed_text(self._api_prefix)))
+        if self._api_scope is not None and self._page.path == "/" and not self._web._api_tokens():
+            parts.append(ui.banner(BannerKind.WARN, _api_closed_text(self._api_scope)))
         if error is not None:
             parts.append(ui.banner(BannerKind.ERR, error))
         parts.extend(components)

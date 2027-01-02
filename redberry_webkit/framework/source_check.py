@@ -35,6 +35,7 @@ _FORBIDDEN_PACKAGES: Final = frozenset({_FASTAPI, _WEBKIT})
 _FRAMEWORK_MODULES: Final = frozenset(
     {
         "api",
+        "api_token",
         "app",
         "app_css",
         "audit",

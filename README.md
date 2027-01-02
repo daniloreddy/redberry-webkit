@@ -51,9 +51,9 @@ Then `python -m app set-password` once, and `python -m app` (`--host`, `--port`,
 |---|---|
 | Login | password login, JWT session cookie, brute-force block, `set-password` and `generate-token` commands |
 | Chrome | header, menu from the declared pages, footer, light/dark theme, served `htmx` and ECharts |
-| Pages | `ctx.page(...)` with POST, detail and fragment routes, all behind the login; `ui` components only |
+| Pages | `ctx.page(...)` with POST, detail and fragment routes, all behind the login; `ui` components only; a failing handler answers an error page (detail only in the log) |
 | Settings | `/ui/config` page from the declared `ConfigKey`s, saved to `.env`, hot-reloaded |
-| JSON API | `ApiInfo` + `ctx.api(router)`: metrics, per-IP rate limit, Bearer token, closed without tokens |
+| JSON API | `ApiInfo` + `ctx.api(router)`: one or more prefixes, metrics, per-IP rate limit, Bearer token, closed without tokens; `error_format` picks the error body |
 | MCP | `McpInfo`: `/mcp` behind its own tokens, rate limit and concurrency cap, one metrics row per request |
 | Notifications | `NotifyInfo`: Telegram and email channels, `NOTIFY_*` keys, a test button on `/ui/config`, `ctx.notifier` |
 | Security | escaped output, same-origin check, security headers, body cap, redacted logs |
@@ -67,12 +67,33 @@ usable on their own:
 |---|---|
 | `env_resolver` | `resolve_env_path()`: `--env-file` > `ENV_FILE` > `./.env`; parent directories never searched |
 | `auth` | `AuthManager` (JWT cookie session, scrypt, rate limiting), `verify_api_token`, `is_secure_context`, `client_ip` |
-| `config` | `ConfigManager`: `.env`-backed, hot-reload via mtime polling, writable from a UI |
+| `config` | `ConfigManager`: `.env`-backed, hot-reload via mtime polling, writable from a UI (`save(updates, clears)`); a malformed `.env` raises `EnvFileError` |
 | `logging_utils` | `redact()` + `CredentialFilter`: scrubs passwords, tokens and secrets from logs |
 | `timezone_utils` | `resolve_timezone()`: safe `ZoneInfo`, falls back to UTC with a warning |
 | `credentials` | `watch_loop()` / `CredentialsStatus`: expiry monitor of an external CLI's credentials file |
 | `metrics` | `MetricsStore`: async request history on SQLite |
 | `origin_check` | `is_same_origin()`: same-origin check for state-changing requests |
+
+## JSON API
+
+Declare `ApiInfo(prefix)` in `WebkitApp.api()` and register the routes with `ctx.api(router)`: the framework adds the
+`API_TOKENS` and `RATE_LIMIT` keys, answers 503 while no token is configured, and records one metrics row (kind `api`)
+per call. `extra_prefixes` serves the same routes under more prefixes (each valid on its own, none overlapping);
+`error_format` chooses the error body, `{"detail": "..."}` by default or the OpenAI shape
+`{"error": {"message": "...", "type": "..."}}` with 400 for a malformed request. `ApiError(status, type, message)`
+raises an `HTTPException` carrying its own `type` (sent only in the OpenAI format).
+
+```python
+from redberry_webkit.framework import ApiErrorFormat, ApiInfo, WebkitApp
+
+
+class ProxyApp(WebkitApp):
+    def api(self) -> ApiInfo:
+        return ApiInfo("/v1", extra_prefixes=("/completion",), error_format=ApiErrorFormat.OPENAI)
+```
+
+Every prefix goes through the same Bearer gate, one per-IP rate limit, body cap and metrics; the closed-API banner and
+the config help name them all (`/v1/*, /completion/*`).
 
 ## Notifications
 
@@ -181,7 +202,7 @@ Requires Python 3.12 or newer.
 `[app,notify,mcp]`):
 
 ```
-redberry-webkit[app] @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.26.0
+redberry-webkit[app] @ git+https://github.com/daniloreddy/redberry-webkit.git@v0.27.0
 ```
 
 ```bash

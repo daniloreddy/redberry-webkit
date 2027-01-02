@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import subprocess
 import sys
@@ -88,8 +87,11 @@ def _call(client: TestClient, token: str = TOKEN, path: str = "/mcp") -> Any:
     return client.post(path, json=body, headers=headers)
 
 
-def _records(running: RunningApp) -> list[Any]:
-    return asyncio.run(running._web.metrics.get_history())
+def _records(client: TestClient, running: RunningApp) -> list[Any]:
+    # The app lives on the client's own loop in another thread: asyncio.run here would
+    # wait on a lock released from that thread and could sleep forever.
+    assert client.portal is not None
+    return client.portal.call(running._web.metrics.get_history)
 
 
 class _Config:
@@ -266,7 +268,7 @@ def test_each_request_is_one_mcp_row_refusals_included(tmp_path: Path, monkeypat
     with TestClient(running.asgi) as client:
         assert _call(client).status_code == 200
         assert _call(client, "wrong").status_code == 401
-    records = _records(running)
+        records = _records(client, running)
     assert sorted((r.status, r.error_message) for r in records) == [("error", "HTTP 401"), ("ok", None)]
     assert all(r.extra is not None and r.extra["kind"] == "mcp" for r in records)
     assert all(TOKEN not in str(r.extra) and "wrong" not in str(r.extra) for r in records)
@@ -277,10 +279,11 @@ def test_rate_limit_runs_before_the_token_check(tmp_path: Path, monkeypatch: pyt
     with TestClient(running.asgi) as client:
         first = _call(client, "wrong")
         second = _call(client, "wrong")
+        records = _records(client, running)
     assert first.status_code == 401
     assert second.status_code == 429
     assert second.headers["Retry-After"]
-    assert sorted(r.error_message or "" for r in _records(running)) == ["HTTP 401", "HTTP 429"]
+    assert sorted(r.error_message or "" for r in records) == ["HTTP 401", "HTTP 429"]
 
 
 def test_invalid_rate_limit_uses_the_declared_default_warned_once(

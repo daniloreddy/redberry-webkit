@@ -10,14 +10,14 @@
     <span class="app-title">{{ app_name }}</span>
     <nav class="nav">
       {% for n in nav -%}
-        {% if n.active %}<span class="nav-link active" title="{{ n.label }}">{{ n.icon }}</span>
-        {%- else %}<a class="nav-link" href="{{ n.href }}" title="{{ n.label }}">{{ n.icon }}</a>{% endif %}
+        {% if n.active %}<span class="nav-link active" title="{{ n.label }}" aria-label="{{ n.label }}">{{ n.icon }}</span>
+        {%- else %}<a class="nav-link" href="{{ n.href }}" title="{{ n.label }}" aria-label="{{ n.label }}">{{ n.icon }}</a>{% endif %}
       {%- endfor %}
-      <button class="icon-btn" id="wk-theme-toggle" type="button" title="Tema chiaro/scuro">
+      <button class="icon-btn" id="wk-theme-toggle" type="button" title="Tema chiaro/scuro" aria-label="Tema chiaro/scuro">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
       </button>
       <form method="post" action="/auth/logout" class="wk-inline-form">
-        <button class="icon-btn" type="submit" title="Esci">
+        <button class="icon-btn" type="submit" title="Esci" aria-label="Esci">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/><path d="M12 2v10"/></svg>
         </button>
       </form>

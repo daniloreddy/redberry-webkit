@@ -19,6 +19,7 @@ _PATHS: dict[str, str] = {
     "chart": '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
     "gauge": '<path d="M12 14 8 9"/><path d="M4 20a8 8 0 1 1 16 0"/>',
     "bell": '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+    "mail": '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 6-10 7L2 6"/>',
 }
 
 

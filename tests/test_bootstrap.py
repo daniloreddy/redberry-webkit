@@ -15,7 +15,15 @@ from fastapi import Depends, HTTPException, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
 
-from redberry_webkit.bootstrap import AppSpec, WebApp, _boot_port, body_error_detail, create_app, validation_detail
+from redberry_webkit.bootstrap import (
+    AppSpec,
+    WebApp,
+    _boot_port,
+    body_error_detail,
+    create_app,
+    run,
+    validation_detail,
+)
 from redberry_webkit.web import ConfigField, FieldType, NavItem, icon, metrics_retention_field
 
 SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
@@ -1036,10 +1044,10 @@ def test_write_error_answers_409_and_keeps_memory_unchanged(
 ) -> None:
     web = _common_web(tmp_path, monkeypatch, "LOG_LEVEL=INFO\n", {})
 
-    def unwritable(updates: dict[str, str]) -> None:
+    def unwritable(updates: dict[str, str], clears: Any) -> None:
         raise PermissionError("read-only")
 
-    monkeypatch.setattr(web.config, "update_many", unwritable)
+    monkeypatch.setattr(web.config, "save", unwritable)
     with TestClient(web.app, headers=SAME_ORIGIN) as client:
         _login(client, web)
         response = _post_config(client, {"LOG_LEVEL": "ERROR"})
@@ -1139,3 +1147,90 @@ def test_corrupt_auth_file_ends_the_boot(
     assert "Traceback" not in err
     # The corrupt file is never renamed, moved or overwritten.
     assert corrupt.read_text(encoding="utf-8") == "{ not json"
+
+
+# --- HOST boot check, broken .env at boot, malformed forms --------------------------------------
+
+
+def _create_app_with_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env_text: str) -> WebApp:
+    env_file = tmp_path / ".env"
+    env_file.write_text(env_text, encoding="utf-8")
+    monkeypatch.setenv("ENV_FILE", str(env_file))
+    monkeypatch.delenv("DEV", raising=False)
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    return create_app(_spec(tmp_path))
+
+
+@pytest.mark.parametrize(("value", "expected"), [("", "127.0.0.1"), ("   ", "127.0.0.1"), (" 0.0.0.0 ", "0.0.0.0")])
+def test_host_env_blank_means_loopback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, expected: str
+) -> None:
+    monkeypatch.setenv("HOST", value)
+    web = _create_app_with_env(tmp_path, monkeypatch, "")
+    assert web.host == expected
+
+
+def test_run_refuses_a_blank_host(
+    web: WebApp, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["app", "--host", "  "])
+    with pytest.raises(SystemExit) as exc_info:
+        run("app.main:asgi", web)
+    assert exc_info.value.code == 2
+    assert "--host must not be blank" in capsys.readouterr().err
+
+
+def test_broken_env_file_ends_the_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("FOO=old\nB='s3cret-unclosed\n", encoding="utf-8")
+    monkeypatch.setenv("ENV_FILE", str(env_file))
+    monkeypatch.delenv("DEV", raising=False)
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    with pytest.raises(SystemExit) as exc_info:
+        create_app(_spec(tmp_path))
+    assert exc_info.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("cannot start: ")
+    assert "Traceback" not in err
+    assert "s3cret-unclosed" not in err
+
+
+def test_config_page_saves_new_value_and_clear_in_one_write(
+    client: TestClient, web: WebApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _login(client, web)
+    web.config.update_many({"SMTP_TOKEN": "s3cret"})
+    calls: list[dict[str, Any]] = []
+    real_save = web.config.save
+
+    def counting_save(updates: dict[str, str], clears: Any) -> None:
+        calls.append({"updates": dict(updates), "clears": list(clears)})
+        real_save(updates, clears)
+
+    monkeypatch.setattr(web.config, "save", counting_save)
+    response = client.post(
+        "/ui/config",
+        data={"REFRESH_INTERVAL": "7", "RATE_LIMIT": "20/minute", "SMTP_TOKEN__clear": "on"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert len(calls) == 1
+    assert web.config.get("REFRESH_INTERVAL") == "7"
+    assert web.config.get("SMTP_TOKEN") == ""
+
+
+@pytest.mark.parametrize("path", ["/auth/login", "/ui/config"])
+def test_malformed_form_body_is_422(client: TestClient, web: WebApp, path: str) -> None:
+    _login(client, web)
+    response = client.post(
+        path,
+        content=b"nonsense",
+        headers={"Content-Type": "multipart/form-data; boundary=b"},
+    )
+    assert response.status_code == 422
+    assert response.json() == {"detail": "invalid form body"}

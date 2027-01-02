@@ -31,7 +31,7 @@ from typing import Any
 
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
@@ -44,15 +44,17 @@ from pydantic import ValidationError
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
+from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.staticfiles import PathLike
 from starlette.types import Scope
 
+from .api_errors import ApiError, ApiErrorFormat, ApiErrorPolicy, default_error_type, error_response
 from .auth import AuthFileError, AuthManager, client_ip, is_secure_context, purge_loop
 from .auth import verify_api_token as verify_bearer_token
 from .body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
-from .config import ConfigManager
+from .config import ConfigManager, EnvFileError
 from .env_resolver import resolve_env_path
 from .logging_utils import CredentialFilter
 from .metrics import MetricsStore
@@ -233,8 +235,29 @@ def body_error_detail(exc: Exception) -> str:
     return "invalid JSON body"
 
 
+async def read_form(request: Request) -> FormData:
+    """The request form; a body Starlette refuses as a 400 is answered 422 `invalid form body` instead."""
+    try:
+        return await request.form()
+    except StarletteHTTPException as exc:
+        if exc.status_code != status.HTTP_400_BAD_REQUEST:
+            raise
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid form body") from None
+
+
+def _openai_policy(request: Request) -> ApiErrorPolicy | None:
+    """The running app's API error policy when it asks for the OpenAI format and covers the request, else None."""
+    policy: ApiErrorPolicy | None = getattr(request.app.state, "webkit_api_errors", None)
+    if policy is None or policy.error_format is not ApiErrorFormat.OPENAI or not policy.covers(request.scope):
+        return None
+    return policy
+
+
 async def _validation_error_handler(request: Request, exc: Exception) -> Response:
     errors = exc.errors() if isinstance(exc, RequestValidationError) else []
+    policy = _openai_policy(request)
+    if policy is not None:
+        return error_response(policy.error_format, policy.error_format.malformed_status, validation_detail(errors))
     return JSONResponse({"detail": validation_detail(errors)}, status_code=422)
 
 
@@ -252,6 +275,12 @@ async def _http_error_handler(request: Request, exc: Exception) -> Response:
         http_exc = exc
     else:
         return await _unhandled_error_handler(request, exc)
+    policy = _openai_policy(request)
+    if policy is not None:
+        error_type = exc.type if isinstance(exc, ApiError) else default_error_type(http_exc.status_code)
+        return error_response(
+            policy.error_format, http_exc.status_code, str(http_exc.detail), type=error_type, headers=http_exc.headers
+        )
     return await http_exception_handler(request, http_exc)
 
 
@@ -266,6 +295,9 @@ async def _rate_limit_handler(request: Request, exc: Exception) -> Response:
 
 async def _unhandled_error_handler(request: Request, exc: Exception) -> Response:
     # Starlette re-raises the exception after this response is sent, so the server still logs the traceback.
+    policy = _openai_policy(request)
+    if policy is not None:
+        return error_response(policy.error_format, status.HTTP_500_INTERNAL_SERVER_ERROR, "internal server error")
     return JSONResponse({"detail": "internal server error"}, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -293,7 +325,7 @@ class WebApp:
         _setup_logging(self.data_dir / "logs")
         logger.info("Using .env=%s", env_path)
 
-        self.host = os.getenv("HOST", "127.0.0.1")
+        self.host = os.getenv("HOST", "").strip() or "127.0.0.1"
         self.port = _boot_port()
         self.dev = os.getenv("DEV", "false").lower() in ("true", "1", "yes")
         self.trusted_proxies = {ip.strip() for ip in os.getenv("TRUSTED_PROXIES", "127.0.0.1").split(",") if ip.strip()}
@@ -310,11 +342,15 @@ class WebApp:
 
         # Paths the body cap skips: /mcp by name, and the MCP endpoint's declared path (it has its own cap).
         self.body_limit_exempt: set[str] = {"/mcp"}
-        self.config = ConfigManager(
-            defaults={**SKELETON_DEFAULTS, **spec.config_defaults},
-            secret_keys=set(SKELETON_SECRET_KEYS) | spec.secret_keys,
-            env_path=env_path,
-        )
+        try:
+            self.config = ConfigManager(
+                defaults={**SKELETON_DEFAULTS, **spec.config_defaults},
+                secret_keys=set(SKELETON_SECRET_KEYS) | spec.secret_keys,
+                env_path=env_path,
+            )
+        except EnvFileError as exc:
+            print(f"cannot start: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
         self._apply_log_level()
         try:
             self.auth = AuthManager(
@@ -348,6 +384,7 @@ class WebApp:
             openapi_url="/openapi.json" if self.dev else None,
         )
         self.app.state.limiter = self.limiter
+        self.set_api_errors(None)
         # Every error leaves as {"detail": "<message>"}: FastAPI's own shape, extended to 404, 405, 422, 429 and 500.
         self.app.add_exception_handler(RequestValidationError, _validation_error_handler)
         self.app.add_exception_handler(StarletteHTTPException, _http_error_handler)
@@ -381,6 +418,11 @@ class WebApp:
 
     def _rate_limit_key(self, request: Request) -> str:
         return self._client_ip(request)
+
+    def set_api_errors(self, policy: ApiErrorPolicy | None) -> None:
+        """Set the API error policy: the exception handlers read it as `request.app.state.webkit_api_errors`."""
+        self.api_errors: ApiErrorPolicy | None = policy
+        self.app.state.webkit_api_errors = policy
 
     def _max_body_bytes(self) -> int:
         cap = self.spec.max_body_bytes
@@ -664,8 +706,10 @@ class WebApp:
             return self.layout.render_login(error)
 
         @router.post("/auth/login")
-        async def auth_login(request: Request, password: str = Form("")) -> RedirectResponse:
-            return await self._login(request, password)
+        async def auth_login(request: Request) -> RedirectResponse:
+            form = await read_form(request)
+            value = form.get("password")
+            return await self._login(request, value if isinstance(value, str) else "")
 
         @router.post("/auth/logout")
         async def auth_logout(request: Request) -> RedirectResponse:
@@ -694,7 +738,7 @@ class WebApp:
 
         @router.post(f"{UI_PREFIX}/config", response_model=None)
         async def config_save(request: Request) -> HTMLResponse | RedirectResponse:
-            form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
+            form = {k: v for k, v in (await read_form(request)).items() if isinstance(v, str)}
             fields = list(self.spec.config_fields)
             updates, error = parse_config_form(fields, form)
             clears = parse_config_clears(fields, form)
@@ -702,8 +746,7 @@ class WebApp:
             if problem:
                 return self._render_config(problem, ok=False, status_code=422)
             try:
-                self.config.update_many(updates)
-                self.config.clear_keys(clears)
+                self.config.save(updates, clears)
             except OSError:
                 logger.error("could not write %s, settings not saved", self.env_path, exc_info=True)
                 message = f"Impostazioni non salvate: {self.env_path.name} non è scrivibile (vedi log)"
@@ -786,6 +829,8 @@ def run(import_string: str, web: WebApp) -> None:
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be a number between 1 and 65535")
+    if not args.host.strip():
+        parser.error("--host must not be blank")
     root = web.spec.project_root
     uvicorn.run(
         import_string,

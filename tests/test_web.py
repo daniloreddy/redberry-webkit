@@ -53,8 +53,8 @@ def test_vendored_assets_match_their_declared_hash() -> None:
 def test_render_page_marks_current_nav_and_uses_post_logout() -> None:
     html = _layout().render_page("Dashboard", "home", Markup("<p>hi</p>"))
 
-    assert '<span class="nav-link active" title="Home">' in html
-    assert '<a class="nav-link" href="/ui/log" title="Log">' in html
+    assert '<span class="nav-link active" title="Home" aria-label="Home">' in html
+    assert '<a class="nav-link" href="/ui/log" title="Log" aria-label="Log">' in html
     assert '<form method="post" action="/auth/logout"' in html
     assert "<p>hi</p>" in html
     assert '<link rel="stylesheet" href="/static/app.css">' in html
@@ -236,6 +236,21 @@ def test_status_badge_ok_and_error() -> None:
 def test_icon_unknown_is_empty() -> None:
     assert icon("nope") == ""
     assert icon("home").startswith("<svg")
+
+
+def test_every_builtin_icon_renders_an_svg() -> None:
+    from redberry_webkit.web.icons import _PATHS
+
+    assert "mail" in _PATHS
+    for name in _PATHS:
+        assert icon(name).startswith("<svg"), name
+
+
+def test_menu_and_button_labels_are_accessible() -> None:
+    html = _layout().render_page("T", "", Markup(""))
+
+    assert 'title="Tema chiaro/scuro" aria-label="Tema chiaro/scuro"' in html
+    assert 'title="Esci" aria-label="Esci"' in html
 
 
 def test_logo_only_in_topbar_not_on_login_page() -> None:

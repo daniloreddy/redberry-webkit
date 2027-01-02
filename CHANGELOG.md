@@ -1,5 +1,57 @@
 # Changelog
 
+## v0.27.0
+
+- **A malformed `.env` refuses the start:** a `.env` that is not valid UTF-8 or holds a line python-dotenv cannot parse
+  stops the app at boot with one stderr line (`cannot start: <path>: line <n> is not valid`, or `...: not valid UTF-8`;
+  the line itself is never printed) and exit code 1; the file is left exactly as it is. A save on such a file answers
+  409 `Impostazioni non salvate: .env non è scrivibile (vedi log)` and writes nothing; a running app that finds the
+  file broken on reload logs one warning per change and keeps the cached values.
+- **A failing UI handler answers an HTML page:** an unhandled exception in a page handler is logged with its traceback
+  and answered with the 500 page `Errore interno` in the page's chrome; a refused body is the 413 page
+  `Richiesta troppo grande`, a malformed form the 422 page `Richiesta non valida`. The exception's detail never reaches
+  the browser; a custom `HTTPException` (e.g. a 404) keeps its JSON answer.
+- **A blank `HOST` means `127.0.0.1`:** an empty or whitespace `HOST` falls back to `127.0.0.1` (it used to be used
+  as is); `--host` with a blank value ends the process with one stderr line and exit code 2.
+- **Values with backslashes are stored:** a value ending in `\` is written and read back unchanged (it used to be
+  refused), and so are `\\host\share`, quotes, `#` and newlines. `.env` is rewritten from its own text: untouched lines
+  (comments and blank lines included) are kept byte for byte, a replaced or added key is single-quoted with `\` and
+  `'` escaped, a duplicate key is dropped, the file keeps its mode (a new one is 0o600) and a symlinked `.env` stays
+  a link. A value holding `${NAME}` cannot be stored: the save raises and writes nothing.
+- **One write per save:** `/ui/config` saves updates and clears in a single rewrite of `.env`
+  (`ConfigManager.save(updates, clears)`), so either every key lands or none does; clearing a key that is not in the
+  file no longer creates or touches the file.
+- **A malformed form body answers 422:** a multipart/form body Starlette refuses as a 400 (on `/auth/login`,
+  `/ui/config` and `PageRequest.form()`) is 422 `{"detail": "invalid form body"}`.
+- **Several API prefixes:** `ApiInfo.extra_prefixes` (default `()`; a bare string is refused) serves the same routes
+  under every prefix, behind the same Bearer gate, one shared per-IP rate limit, body cap and metrics. Every prefix
+  is validated like `prefix` and no two may overlap (`ApiInfo prefixes overlap: '/v1' and '/v1/x'`). The closed-API
+  banner and the config help name every prefix (`/v1/*, /completion/*`); an `McpInfo.path` is refused against every
+  prefix.
+- **API error format:** `ApiInfo.error_format` chooses the error body: `ApiErrorFormat.DETAIL` (default,
+  `{"detail": "..."}`, malformed request 422) or `ApiErrorFormat.OPENAI` (`{"error": {"message": "...", "type": "..."}}`,
+  malformed request 400; an app's own 422 stays 422). `ApiError(status, type, message)` raises an `HTTPException` with
+  its own `type` (sent only in the OpenAI format); `ApiError` and `ApiErrorFormat` are exported by
+  `redberry_webkit.framework`.
+- **Icon `mail`:** the shared icon set gains `mail`.
+- **`aria-label` on the chrome:** the menu links (the active entry included), the theme button and the logout button
+  carry an `aria-label` next to their `title`.
+- **`ALLOWED_CLASSES` is the set of the three ports:** `refresh-lbl` and `wk-has-live-status` (the live status line of the
+  chrome) are in. A test checks that every class selector of `app.css` is listed.
+
+### Breaking
+
+- A `.env` that is not valid UTF-8 or holds a broken line stops the app at start (exit 1) instead of starting with the
+  values that could be read; the file is untouched.
+- A page handler that raises answers the generic 500 page and its detail is only in the log; a handler returning
+  anything but a `PageResponse` gets the same page (both used to answer the exception's JSON).
+- `ConfigManager` writes with its own rewrite: a replaced or added value is single-quoted (no more `set_key`), and a
+  value holding `${...}` raises `EnvFileError` instead of being stored as something else.
+- `primary` and `wk-show` left `ALLOWED_CLASSES` (no rule in `app.css`): the UI audit answers `unknown class` for an app
+  template that still uses them.
+- Internal: `ApiGuard(...)` takes `policy: ApiErrorPolicy` instead of `prefix`, and `PageRequest`/`_make_endpoint` take
+  `api_scope` (the glob pattern, e.g. `/v1/*, /completion/*`) instead of `api_prefix`.
+
 ## v0.26.0
 
 - **Corrupt `auth.json` refused, never touched:** an undecodable, unparsable or non-object `auth.json` stops the app at boot with one line

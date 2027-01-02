@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 #: Every CSS class an application template may use: the catalogue and the chrome of COMPONENTS.md.
-#: A test checks that every class used by the goldens is listed here.
+#: A test checks that every class used by the goldens and every class selector of app.css is listed here.
 ALLOWED_CLASSES: Final = frozenset(
     {
         # chrome
@@ -25,11 +25,12 @@ ALLOWED_CLASSES: Final = frozenset(
         "wk-check",
         "wk-inline-label",
         "wk-help",
-        "wk-show",
         "wk-status-pop",
-        # chrome classes of the Python webkit only
         "app-logo",
         "wk-banner",
+        # live status line of the Python and Go chrome, mirrored into the footer by app.js
+        "refresh-lbl",
+        "wk-has-live-status",
         # existing classes the catalogue reuses
         "banner",
         "ok",
@@ -41,7 +42,6 @@ ALLOWED_CLASSES: Final = frozenset(
         "stat-label",
         "stat-value",
         "card",
-        "primary",
         # catalogue
         "wk-section",
         "wk-section-title",

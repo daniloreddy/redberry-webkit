@@ -1,5 +1,6 @@
 """The framework layer: what an app declares (`WebkitApp`, `AppInfo`, `ApiInfo`, `McpInfo`...) and `build`/`run`."""
 
+from ..api_errors import ApiError, ApiErrorFormat
 from ..components import (
     ALLOWED_CLASSES,
     BannerKind,
@@ -30,6 +31,8 @@ from .pages import FormValues, Page, PageHandler, PageRequest, PageResponse, Upl
 
 __all__ = [
     "ALLOWED_CLASSES",
+    "ApiError",
+    "ApiErrorFormat",
     "ApiInfo",
     "AppContext",
     "AppInfo",
